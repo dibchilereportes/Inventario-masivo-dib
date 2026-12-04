@@ -222,9 +222,29 @@ function render(){
   else if(S.pantalla === "asignar") app.appendChild(viewAsignacion());
   else if(S.pantalla === "tolerancias") app.appendChild(viewTolerancias());
   else if(S.pantalla === "detalle") app.appendChild(viewDetalle());
+  else if(S.pantalla === "buscarProducto") app.appendChild(viewBuscarProducto());
+  _marcarPantallaEnHistorial();
 }
 
+// --- Atrapa el boton "atras" del celular/navegador para que NO cierre la
+// app: cada cambio de pantalla deja una entrada de historial propia, y al
+// apretar atras se consume esa entrada (popstate) y se simula el mismo click
+// que el boton "<-" de la topbar, en vez de dejar que el navegador se salga.
+let _ultimoBack = null;
+function _marcarPantallaEnHistorial(){
+  history.pushState({app: true, pantalla: S.pantalla}, "", location.href);
+}
+window.addEventListener("popstate", ()=>{
+  // vuelve a ocupar la entrada que se acaba de consumir, asi la proxima vez
+  // que aprieten atras se puede seguir atrapando
+  history.pushState({app: true, pantalla: S.pantalla}, "", location.href);
+  if(_ultimoBack) _ultimoBack();
+  // si no hay "atras" definido (p.ej. estas en el menu principal), se
+  // absorbe el apreton sin hacer nada -- mejor que cerrar la app de golpe.
+});
+
 function topbar(titulo, onBack){
+  _ultimoBack = onBack || null;
   const bar = document.createElement("div");
   bar.className = "topbar row";
   bar.innerHTML = `
@@ -374,6 +394,7 @@ function viewMenu(){
   card.className = "card stack";
   card.innerHTML = `
     <button id="m-ubic" style="width:100%">Contar por ubicación</button>
+    <button id="m-buscarprod" class="secondary" style="width:100%">Buscar por producto</button>
     <button id="m-recuentos" class="secondary" style="width:100%">Recuentos pendientes</button>
     <button id="m-diferidas" class="secondary" style="width:100%">Diferidas</button>
     ${S.usuario.rol === "supervisor" ? `<button id="m-sup" class="secondary" style="width:100%">Tablero supervisor</button>` : ""}
@@ -383,6 +404,7 @@ function viewMenu(){
   `;
   el.appendChild(card);
   card.querySelector("#m-ubic").onclick = ()=>{ S.pantalla="ubicaciones"; render(); cargarUbicaciones(); };
+  card.querySelector("#m-buscarprod").onclick = ()=>{ S.pantalla="buscarProducto"; render(); };
   card.querySelector("#m-recuentos").onclick = ()=>{ S.pantalla="recuentos"; render(); cargarRecuentos(); };
   card.querySelector("#m-diferidas").onclick = ()=>{ S.pantalla="diferidas"; render(); cargarDiferidas(); };
   const sup = card.querySelector("#m-sup");
@@ -702,9 +724,10 @@ function viewLineas(){
   } else {
     S.lineasUbicacion.forEach(l=>{
       const item = document.createElement("div");
-      item.className = (l.estado === "pendiente") ? "list-item" : "card";
-      if(l.estado === "pendiente") item.style.cursor = "pointer";
-      const cerrada = l.estado !== "pendiente" && l.estado !== "verificacion" && l.estado !== "verif3";
+      const pideRecuento = l.estado === "verificacion" || l.estado === "verif3";
+      item.className = (l.estado === "pendiente" || pideRecuento) ? "list-item" : "card";
+      if(l.estado === "pendiente" || pideRecuento) item.style.cursor = "pointer";
+      const cerrada = l.estado !== "pendiente" && !pideRecuento;
       item.innerHTML = `
         <div class="row" style="align-items:flex-start">
           <div>
@@ -726,7 +749,9 @@ function viewLineas(){
         </div>
       `;
       if(l.estado === "pendiente"){
-        item.onclick = ()=>{ S.lineaActual = l; S.pantalla = "contar"; render(); };
+        item.onclick = ()=>{ S.lineaActual = l; S._volverA = "lineas"; S.pantalla = "contar"; render(); };
+      } else if(pideRecuento){
+        item.onclick = ()=>{ S.lineaActual = l; S._volverA = "lineas"; S.pantalla = "contar-ciego"; renderContarCiego(); };
       } else if(cerrada){
         const acciones = document.createElement("div");
         acciones.className = "row";
@@ -771,6 +796,124 @@ function viewLineas(){
   btnAgregar.textContent = "+ Producto encontrado (no está en la lista)";
   btnAgregar.onclick = ()=> abrirAgregarProducto();
   el.appendChild(btnAgregar);
+  return el;
+}
+
+/* ---------------------------- BUSCAR POR PRODUCTO -------------------------- */
+// Mismo listado/acciones que "Contar por ubicación", pero cruzando TODAS las
+// ubicaciones de la sesion para un SKU exacto -- para poder registrar un
+// conteo sin tener que entrar ubicacion por ubicacion.
+let _busquedaProd = {texto: "", resultados: []};
+async function buscarPorSku(texto){
+  texto = (texto || "").trim().toUpperCase();
+  _busquedaProd = {texto, resultados: texto ? null : []};
+  if(S.pantalla === "buscarProducto") render();
+  if(!texto) return;
+  try{
+    _busquedaProd.resultados = await rpc("app_lineas_por_sku",
+      {p_sesion: S.sesion.sesion_id, p_sku: texto});
+  }catch(e){ toast("Error: " + e.message); _busquedaProd.resultados = []; }
+  if(S.pantalla === "buscarProducto") render();
+}
+function viewBuscarProducto(){
+  const el = document.createElement("div");
+  el.appendChild(topbar("Buscar por producto", ()=>{ S.pantalla="menu"; render(); }));
+
+  const buscador = document.createElement("div");
+  buscador.className = "card";
+  buscador.innerHTML = `
+    <div class="row" style="gap:8px">
+      <input id="bp-sku" placeholder="SKU exacto" value="${_busquedaProd.texto || ""}" style="flex:1">
+      <button id="bp-ir" style="width:auto">Buscar</button>
+    </div>
+    <div class="muted" style="font-size:12px;margin-top:6px">
+      Escribe el SKU completo (no busca por nombre) y te muestra TODAS las ubicaciones
+      de este bloque donde aparece, para registrar el conteo directo desde acá.
+    </div>
+  `;
+  el.appendChild(buscador);
+  const input = buscador.querySelector("#bp-sku");
+  const ir = ()=> buscarPorSku(input.value);
+  buscador.querySelector("#bp-ir").onclick = ir;
+  input.addEventListener("keydown", e=>{ if(e.key === "Enter") ir(); });
+
+  const card = document.createElement("div");
+  card.className = "card";
+  if(_busquedaProd.resultados === null){
+    card.innerHTML = `<div class="empty"><span class="spinner"></span><br>Buscando…</div>`;
+  } else if(!_busquedaProd.texto){
+    card.innerHTML = `<div class="empty">Escribe un SKU y aprieta "Buscar".</div>`;
+  } else if(!_busquedaProd.resultados.length){
+    card.innerHTML = `<div class="empty">Ese SKU no tiene ninguna línea en este bloque.</div>`;
+  } else {
+    _busquedaProd.resultados.forEach(l=>{
+      const item = document.createElement("div");
+      const pideRecuento = l.estado === "verificacion" || l.estado === "verif3";
+      item.className = (l.estado === "pendiente" || pideRecuento) ? "list-item" : "card";
+      if(l.estado === "pendiente" || pideRecuento) item.style.cursor = "pointer";
+      const cerrada = l.estado !== "pendiente" && !pideRecuento;
+      item.innerHTML = `
+        <div class="row" style="align-items:flex-start">
+          <div>
+            <div style="font-weight:600">${l.ubicacion} ${l.empresa && l.empresa !== "UNICA" ? `<span class="pill pill-c">${l.empresa}</span>` : ""}</div>
+            <div class="muted" style="font-size:12px">${zonaCorta(l.zona) || "sin zona"}</div>
+            <div style="margin-top:4px">${pillAbc(l.clase_abc)} ${pillEstado(l.estado)}
+              ${l.compartida ? `<span class="pill pill-warn" title="también hay stock de otra empresa en esta posición">compartida</span>` : ""}
+            </div>
+          </div>
+          <div style="text-align:right">
+            <div class="muted" style="font-size:12px">teórico</div>
+            <div style="font-weight:700">${fmt(l.esperado)}</div>
+            ${l.estado !== "pendiente" ? `
+              <div class="muted" style="font-size:12px;margin-top:6px">total actual</div>
+              <div style="font-weight:700">${fmt(l.final_qty ?? l.contado)}</div>
+              ${(l.final_qty !== null && l.final_qty !== l.contado) ? `
+                <div class="muted" style="font-size:11px">1er conteo: ${fmt(l.contado)}</div>` : ""}` : ""}
+          </div>
+        </div>
+      `;
+      const entrar = ()=>{ S.lineaActual = l; S.ubicActual = {ubicacion: l.ubicacion}; S._volverA = "buscarProducto"; };
+      if(l.estado === "pendiente"){
+        item.onclick = ()=>{ entrar(); S.pantalla = "contar"; render(); };
+      } else if(pideRecuento){
+        item.onclick = ()=>{ entrar(); S.pantalla = "contar-ciego"; renderContarCiego(); };
+      } else if(cerrada){
+        const acciones = document.createElement("div");
+        acciones.className = "row";
+        acciones.style.cssText = "margin-top:10px;gap:8px";
+        acciones.innerHTML = `
+          <button class="secondary" style="flex:1">+ Complementar</button>
+          <button class="ghost" style="flex:1">Recontar yo mismo</button>
+        `;
+        const [btnComp, btnRe] = acciones.querySelectorAll("button");
+        btnComp.onclick = ()=>{
+          const extra = prompt(`¿Cuántas unidades MÁS de ${l.sku} encontraste en ${l.ubicacion}? (ya tenías ${fmt(l.final_qty ?? l.contado)})`);
+          if(extra === null || extra.trim() === "" || isNaN(parseFloat(extra))) return;
+          rpc("app_complementar_conteo", {
+            p_linea: l.linea_id, p_usuario: S.usuario.usuario_id, p_cantidad_adicional: parseFloat(extra),
+          }).then(res=>{
+            const r = res && res[0];
+            toast(`Complementado. Nuevo total: ${fmt(r && r.final_qty)}`);
+            buscarPorSku(_busquedaProd.texto);
+          }).catch(e=> toast("Error: " + e.message));
+        };
+        btnRe.onclick = ()=>{
+          const val = prompt(`Vuelve a contar ${l.sku} completo en ${l.ubicacion} (reemplaza el ${fmt(l.final_qty ?? l.contado)} anterior):`);
+          if(val === null || val.trim() === "" || isNaN(parseFloat(val))) return;
+          rpc("app_recontar_propio", {
+            p_linea: l.linea_id, p_usuario: S.usuario.usuario_id, p_cantidad: parseFloat(val),
+          }).then(res=>{
+            const r = res && res[0];
+            toast(`Recontado. Nuevo total: ${fmt(r && r.final_qty)}`);
+            buscarPorSku(_busquedaProd.texto);
+          }).catch(e=> toast("Error: " + e.message));
+        };
+        item.appendChild(acciones);
+      }
+      card.appendChild(item);
+    });
+  }
+  el.appendChild(card);
   return el;
 }
 
@@ -897,7 +1040,7 @@ function guardarProductoAgregado(sku, producto, empresa){
 function viewContar(){
   const l = S.lineaActual;
   const el = document.createElement("div");
-  el.appendChild(topbar("Contar", ()=>{ S.pantalla="lineas"; render(); }));
+  el.appendChild(topbar("Contar", ()=>{ S.pantalla = S._volverA || "lineas"; render(); }));
   const card = document.createElement("div");
   card.className = "card";
   card.innerHTML = `
@@ -1013,7 +1156,7 @@ function renderContarCiego(){
   const l = S.lineaActual;
   const app = document.getElementById("app");
   app.innerHTML = "";
-  app.appendChild(topbar("Recuento", ()=>{ S.pantalla="recuentos"; render(); }));
+  app.appendChild(topbar("Recuento", ()=>{ S.pantalla = S._volverA || "recuentos"; render(); }));
   const card = document.createElement("div");
   card.className = "card";
   card.innerHTML = `
@@ -1056,6 +1199,7 @@ function renderContarCiego(){
     }
   };
   input.focus();
+  _marcarPantallaEnHistorial();
 }
 
 /* -------------------------------- DIFERIDAS --------------------------------- */
