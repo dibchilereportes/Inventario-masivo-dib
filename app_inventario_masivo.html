@@ -113,6 +113,16 @@
     border-top-color:var(--accent); animation:spin .7s linear infinite; display:inline-block;
   }
   @keyframes spin{to{transform:rotate(360deg)}}
+  .toast.error{background:var(--bad); color:#fff}
+  .barra{display:flex; gap:2px; height:10px; border-radius:4px; overflow:hidden; background:var(--card)}
+  .barra > i{display:block; min-width:2px}
+  .tiles{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px}
+  .tile{background:var(--info-bg); border-radius:10px; padding:10px 12px}
+  .tile b{display:block; font-size:19px; overflow-wrap:anywhere; line-height:1.2}
+  .tile span{font-size:12px; color:var(--ink-dim)}
+  .punto{display:inline-block; width:9px; height:9px; border-radius:2px; margin-right:5px}
+  .alerta{padding:9px 0; border-bottom:1px solid var(--line); font-size:14px}
+  .alerta:last-child{border-bottom:none}
   a.link{color:var(--accent); text-decoration:none; font-weight:600}
 </style>
 </head>
@@ -131,7 +141,8 @@ const SUPABASE_URL = "https://pknlbaijbksgkdowwcmm.supabase.co";
 const SUPABASE_KEY = "sb_publishable_yS4df8EDHR-_nRyZmyLSPA_xubpFFiQ";
 
 async function rpc(fn, args){
-  const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
+  let r;
+  try{ r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -139,7 +150,7 @@ async function rpc(fn, args){
       "Authorization": `Bearer ${SUPABASE_KEY}`,
     },
     body: JSON.stringify(args || {}),
-  });
+  }); }catch(e){ throw new Error("sin conexión. NO se confirmó el guardado: aprieta de nuevo."); }
   if(!r.ok){
     let msg = `Error ${r.status}`;
     try{ const j = await r.json(); msg = j.message || j.hint || msg; }catch(e){}
@@ -149,8 +160,14 @@ async function rpc(fn, args){
   return txt ? JSON.parse(txt) : null;
 }
 
-function toast(msg, ms=2600){
+function esc(s){
+  return String(s ?? "").replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+function toast(msg, ms){
   const t = document.getElementById("toast");
+  const malo = /^(Error|Otro equipo)/.test(msg);
+  if(!ms) ms = malo ? 7000 : 2600;     // un error de guardado no puede pasar desapercibido
+  t.classList.toggle("error", malo);
   t.textContent = msg;
   t.classList.add("show");
   clearTimeout(toast._t);
@@ -163,7 +180,8 @@ function fmt(n){
 }
 function fmtMoney(n){
   if(n === null || n === undefined) return "—";
-  return "$" + Math.round(Number(n)).toLocaleString("es-CL");
+  const v = Math.round(Number(n));
+  return (v < 0 ? "-$" : "$") + Math.abs(v).toLocaleString("es-CL");
 }
 function fmtFecha(iso){
   if(!iso) return "";
@@ -231,7 +249,10 @@ function render(){
 // apretar atras se consume esa entrada (popstate) y se simula el mismo click
 // que el boton "<-" de la topbar, en vez de dejar que el navegador se salga.
 let _ultimoBack = null;
+let _pantallaMarcada = null;
 function _marcarPantallaEnHistorial(){
+  if(_pantallaMarcada === S.pantalla) return;   // un refresco no es un cambio de pantalla
+  _pantallaMarcada = S.pantalla;
   history.pushState({app: true, pantalla: S.pantalla}, "", location.href);
 }
 window.addEventListener("popstate", ()=>{
@@ -345,6 +366,9 @@ function viewSesiones(){
         <span class="muted">&rsaquo;</span>`;
       item.onclick = ()=>{
         S.sesion = s;
+        // nada de lo cargado del bloque anterior sirve para este
+        _tab = _prod = _detalle = _zonasDetalle = _ubicaciones = _recuentos = _diferidas = _sectores = null;
+        _busquedaProd = {texto: "", resultados: []};
         guardarSesionLocal();
         S.pantalla = "menu";
         render();
@@ -528,6 +552,7 @@ function abrirUbicacionNueva(){
   const empresas = Array.from(new Set(
     (S.sesion.bodegas || [S.sesion.bodega]).map(b => EMPRESA_DE_BODEGA[b]).filter(Boolean)
   ));
+  const idemUnico = Date.now();     // la misma clave en cada reintento
   let empresaSel = empresas.length === 1 ? empresas[0] : null;
   let skuSel = null;
 
@@ -640,7 +665,6 @@ function abrirUbicacionNueva(){
   overlay.querySelector("#un-guardar").onclick = async ()=>{
     if(empresas.length > 1 && !empresaSel){ toast("Elige la empresa."); return; }
     const emp = empresaSel || empresas[0] || null;
-    const prefijo = emp ? PREFIJO_DE_EMPRESA[emp] : "";
     const sub = selSub.value === "__otro__" ? inputSubOtro.value.trim() : selSub.value;
     const codigo = overlay.querySelector("#un-codigo").value.trim().toUpperCase();
     if(!codigo){ toast("Escribe el código de la ubicación."); return; }
@@ -654,7 +678,9 @@ function abrirUbicacionNueva(){
     const cantidad = parseFloat(cantidadTxt);
     if(cantidadTxt === "" || isNaN(cantidad) || cantidad < 0){ toast("Indica la cantidad encontrada."); return; }
 
-    const ubicacionFinal = prefijo + (sub ? sub + "/" : "") + codigo;
+    // SIN el prefijo de empresa (DIB/, COMER/): asi se guardan todas las lineas.
+    // Con prefijo quedaba una linea aparte que nunca calzaba con la de Odoo.
+    const ubicacionFinal = (sub ? sub + "/" : "") + codigo;
     const btn = overlay.querySelector("#un-guardar");
     btn.disabled = true; btn.textContent = "Guardando…";
     try{
@@ -663,10 +689,10 @@ function abrirUbicacionNueva(){
         p_sku: sku, p_usuario: S.usuario.usuario_id, p_empresa: emp, p_producto: producto,
       });
       const linea = r1 && r1[0];
-      const idem = `web-nuevaubic-${linea.linea_id}-${Date.now()}`;
-      const r2 = await rpc("app_registrar_conteo", {
+      const idem = `web-nuevaubic-${linea.linea_id}-${idemUnico}`;
+      const r2 = await rpc("app_registrar_conteo_seguro", {
         p_linea: linea.linea_id, p_usuario: S.usuario.usuario_id,
-        p_cantidad: cantidad, p_idem: idem,
+        p_cantidad: cantidad, p_idem: idem, p_pase: 1,
       });
       const res = r2 && r2[0];
       toast(res && res.estado ? `Guardado. Resultado: ${res.estado}` : "Ubicación y producto registrados.");
@@ -812,6 +838,8 @@ async function buscarPorSku(texto){
   try{
     _busquedaProd.resultados = await rpc("app_lineas_por_sku",
       {p_sesion: S.sesion.sesion_id, p_sku: texto});
+    if(!_busquedaProd.resultados.length)
+      _busquedaProd.parecidos = await rpc("app_buscar_sku", {p_sesion: S.sesion.sesion_id, p_texto: texto});
   }catch(e){ toast("Error: " + e.message); _busquedaProd.resultados = []; }
   if(S.pantalla === "buscarProducto") render();
 }
@@ -823,12 +851,12 @@ function viewBuscarProducto(){
   buscador.className = "card";
   buscador.innerHTML = `
     <div class="row" style="gap:8px">
-      <input id="bp-sku" placeholder="SKU exacto" value="${_busquedaProd.texto || ""}" style="flex:1">
+      <input id="bp-sku" placeholder="SKU o parte del nombre" value="${_busquedaProd.texto || ""}" style="flex:1">
       <button id="bp-ir" style="width:auto">Buscar</button>
     </div>
     <div class="muted" style="font-size:12px;margin-top:6px">
-      Escribe el SKU completo (no busca por nombre) y te muestra TODAS las ubicaciones
-      de este bloque donde aparece, para registrar el conteo directo desde acá.
+      Muestra TODAS las ubicaciones de este bloque donde está el producto, para
+      registrar el conteo directo desde acá.
     </div>
   `;
   el.appendChild(buscador);
@@ -844,7 +872,16 @@ function viewBuscarProducto(){
   } else if(!_busquedaProd.texto){
     card.innerHTML = `<div class="empty">Escribe un SKU y aprieta "Buscar".</div>`;
   } else if(!_busquedaProd.resultados.length){
-    card.innerHTML = `<div class="empty">Ese SKU no tiene ninguna línea en este bloque.</div>`;
+    const par = _busquedaProd.parecidos || [];
+    card.innerHTML = par.length ? `<h3>¿Cuál de estos?</h3>`
+      : `<div class="empty">Ese producto no tiene ninguna línea en este bloque.</div>`;
+    par.forEach(x=>{
+      const it = document.createElement("div");
+      it.className = "list-item"; it.style.cursor = "pointer";
+      it.innerHTML = `<div><b>${esc(x.sku)}</b><div class="muted" style="font-size:12px">${esc(x.producto)}</div></div>`;
+      it.onclick = ()=> buscarPorSku(x.sku);
+      card.appendChild(it);
+    });
   } else {
     _busquedaProd.resultados.forEach(l=>{
       const item = document.createElement("div");
@@ -1037,10 +1074,20 @@ function guardarProductoAgregado(sku, producto, empresa){
 }
 
 /* -------------------------------- CONTAR ----------------------------------- */
+// Vuelve a la lista desde donde se entro (ubicacion, busqueda o recuentos).
+function volverDeConteo(recargar){
+  S.pantalla = S._volverA || "lineas";
+  render();
+  if(!recargar) return;
+  if(S.pantalla === "lineas") cargarLineas(S.ubicActual.ubicacion);
+  else if(S.pantalla === "buscarProducto") buscarPorSku(_busquedaProd.texto);
+  else if(S.pantalla === "recuentos") cargarRecuentos();
+}
 function viewContar(){
   const l = S.lineaActual;
   const el = document.createElement("div");
-  el.appendChild(topbar("Contar", ()=>{ S.pantalla = S._volverA || "lineas"; render(); }));
+  const idem = `web-${l.linea_id}-${Date.now()}`;   // una por pantalla: reintentar no duplica
+  el.appendChild(topbar("Contar", ()=> volverDeConteo(false)));
   const card = document.createElement("div");
   card.className = "card";
   card.innerHTML = `
@@ -1077,15 +1124,15 @@ function viewContar(){
     if(val === "" || isNaN(parseFloat(val))){ toast("Ingresa una cantidad."); return; }
     const btn = card.querySelector("#btn-guardar");
     btn.disabled = true; btn.textContent = "Guardando…";
-    const idem = `web-${l.linea_id}-${Date.now()}`;
     try{
-      const res = await rpc("app_registrar_conteo", {
+      const res = await rpc("app_registrar_conteo_seguro", {
         p_linea: l.linea_id, p_usuario: S.usuario.usuario_id,
-        p_cantidad: parseFloat(val), p_idem: idem,
+        p_cantidad: parseFloat(val), p_idem: idem, p_pase: 1,
       });
       const r = res && res[0];
       if(r && r.requiere_recuento){
         if(S.sesion.permite_autorecuento){
+          l.estado = r.estado;
           toast("Fuera de tolerancia: hazme el recuento a ciegas ahora mismo.");
           S.pantalla = "contar-ciego";
           renderContarCiego();
@@ -1095,7 +1142,7 @@ function viewContar(){
       } else {
         toast("Conteo guardado.");
       }
-      S.pantalla = "lineas"; render(); cargarLineas(S.ubicActual.ubicacion);
+      volverDeConteo(true);
     }catch(e){
       toast("Error: " + e.message);
       btn.disabled = false; btn.textContent = "Guardar conteo";
@@ -1140,7 +1187,9 @@ function viewRecuentos(){
         </div>
         <span class="muted">&rsaquo;</span>`;
       item.onclick = ()=>{
+        S._volverA = "recuentos";
         S.lineaActual = {linea_id: r.linea_id, sku: r.sku, producto: r.producto,
+                         estado: r.pase === 3 ? "verif3" : "verificacion",
                          clase_abc: "", esperado: null, salidas: [], empresa: null};
         S.ubicActual = {ubicacion: r.ubicacion};
         S.pantalla = "contar-ciego";
@@ -1156,13 +1205,15 @@ function renderContarCiego(){
   const l = S.lineaActual;
   const app = document.getElementById("app");
   app.innerHTML = "";
-  app.appendChild(topbar("Recuento", ()=>{ S.pantalla = S._volverA || "recuentos"; render(); }));
+  const idem = `web-${l.linea_id}-${Date.now()}`;
+  const pase = l.estado === "verif3" ? 3 : 2;
+  app.appendChild(topbar("Recuento", ()=> volverDeConteo(true)));
   const card = document.createElement("div");
   card.className = "card";
   card.innerHTML = `
     <h2>${l.sku}</h2>
     <div class="muted">${l.producto || ""} · ${S.ubicActual.ubicacion}</div>
-    <div class="muted" style="margin-top:10px;font-size:13px">Cuenta a ciegas: no se muestra el teórico ni el conteo anterior.</div>
+    <div class="muted" style="margin-top:10px;font-size:13px">${pase === 3 ? "<b>3er conteo.</b> " : ""}Cuenta a ciegas: no se muestra el teórico ni el conteo anterior.</div>
     <div class="num-row">
       <button id="menos" class="secondary">−</button>
       <input id="cantidad" type="number" inputmode="decimal" step="any">
@@ -1179,20 +1230,20 @@ function renderContarCiego(){
     if(val === "" || isNaN(parseFloat(val))){ toast("Ingresa una cantidad."); return; }
     const btn = card.querySelector("#btn-guardar");
     btn.disabled = true; btn.textContent = "Guardando…";
-    const idem = `web-${l.linea_id}-${Date.now()}`;
     try{
-      const res = await rpc("app_registrar_conteo", {
+      const res = await rpc("app_registrar_conteo_seguro", {
         p_linea: l.linea_id, p_usuario: S.usuario.usuario_id,
-        p_cantidad: parseFloat(val), p_idem: idem,
+        p_cantidad: parseFloat(val), p_idem: idem, p_pase: pase,
       });
       const r = res && res[0];
       if(r && r.requiere_recuento && S.sesion.permite_autorecuento){
-        toast(`Sigue fuera de tolerancia (${r.estado}): va el 3er conteo ahora mismo.`);
+        l.estado = r.estado;
+        toast("No coincide con el conteo anterior: va el 3er conteo ahora mismo.");
         renderContarCiego();
         return;
       }
       toast(r && r.estado ? `Resultado: ${r.estado}` : "Recuento guardado.");
-      S.pantalla = "recuentos"; render(); cargarRecuentos();
+      volverDeConteo(true);
     }catch(e){
       toast("Error: " + e.message);
       btn.disabled = false; btn.textContent = "Guardar recuento";
@@ -1262,62 +1313,257 @@ function viewDiferidas(){
 }
 
 /* ------------------------------- SUPERVISOR ---------------------------------- */
-let _kpis = null;
+// Avance en vivo. Se refresca solo cada 30 s mientras la pantalla esta visible.
+let _tab = null, _tabVista = "resumen", _tabError = null, _tabHora = null;
+let _prod = null, _prodFiltro = {estado: "", busqueda: "", soloDif: false}, _prodAbierto = null;
+const AVANCE = {
+  completo: ["Completo", "pill-ok"], recuento: ["En recuento", "pill-warn"],
+  parcial: ["Parcial", "pill-c"], sin_contar: ["Sin contar", ""],
+};
 async function cargarSupervisor(){
   try{
-    _kpis = await rpc("app_kpis", {p_sesion: S.sesion.sesion_id});
-  }catch(e){ toast("Error: " + e.message); _kpis = []; }
-  if(S.pantalla === "supervisor") render();
+    _tab = await rpc("app_sup_tablero", {p_sesion: S.sesion.sesion_id, p_supervisor: S.usuario.usuario_id});
+    _tabError = null; _tabHora = new Date();
+  }catch(e){ _tabError = e.message; }
+  if(_tabVista === "productos") await cargarProductos(true);
+  refrescarTablero();
+}
+function refrescarTablero(){
+  if(S.pantalla !== "supervisor") return;
+  const a = document.activeElement;
+  if(a && a.tagName === "INPUT" && a.type !== "checkbox") return;   // esta escribiendo: no lo interrumpas
+  const y = window.scrollY; render(); window.scrollTo(0, y);
+}
+setInterval(()=>{ if(S.pantalla === "supervisor" && !document.hidden) cargarSupervisor(); }, 30000);
+
+let _prodPedido = 0;
+async function cargarProductos(silencioso){
+  const n = ++_prodPedido;
+  if(!silencioso){ _prod = null; render(); }
+  try{
+    const f = _prodFiltro;
+    const res = await rpc("app_sup_productos", {
+      p_sesion: S.sesion.sesion_id, p_supervisor: S.usuario.usuario_id,
+      p_estado: f.estado || null, p_busqueda: f.busqueda || null, p_solo_dif: f.soloDif});
+    if(n === _prodPedido) _prod = res;
+  }catch(e){ toast("Error: " + e.message); if(n === _prodPedido && !_prod) _prod = []; }
+  if(!silencioso) refrescarTablero();
+}
+const pct = (a, b)=> b ? Math.floor(100 * a / b) : 0;
+function barra(cerradas, proceso, resto){
+  const seg = (n, c, t)=> n > 0 ? `<i style="flex:${n};background:var(${c})" title="${t}: ${fmt(n)}"></i>` : "";
+  return `<div class="barra">${seg(cerradas,"--ok","Cerradas")}${seg(proceso,"--warn","Por resolver")}${seg(resto,"--line","Sin contar")}</div>`;
+}
+function hace(iso){
+  const m = minutosDesde(iso);
+  if(m === null) return "sin actividad";
+  return m < 1 ? "recién" : m < 60 ? `hace ${m} min` : m < 1440 ? `hace ${Math.round(m/60)} h` : `hace ${Math.round(m/1440)} d`;
+}
+const conSigno = n => (n > 0 ? "+" : "") + fmt(n);
+
+function alertasTablero(t){
+  const l = t.lineas, out = [], min = minutosDesde(t.ultima_sync);
+  const sinEq = t.sectores.filter(s=> s.lineas && !s.equipos && s.cerradas < s.lineas);
+  const quietos = t.equipos.filter(e=>{ const m = minutosDesde(e.ultimo); return m >= 30 && m < 600; });
+  if(min === null || min >= 30) out.push(["--bad", min === null ? "Nunca se ha sincronizado con Odoo" : `Sin sincronizar con Odoo ${hace(t.ultima_sync)}: revisa el PC del sync`]);
+  if(l.sin_sector) out.push(["--bad", `${fmt(l.sin_sector)} línea(s) sin sector: ningún equipo las ve`]);
+  if(sinEq.length) out.push(["--bad", `${sinEq.length} sector(es) sin equipo asignado`]);
+  if(l.sin_empresa) out.push(["--bad", `${fmt(l.sin_empresa)} línea(s) sin empresa`]);
+  if(l.arbitraje) out.push(["--bad", `${fmt(l.arbitraje)} línea(s) con 3 conteos distintos: las resuelves tú`]);
+  if(l.negativas) out.push(["--warn", `${fmt(l.negativas)} línea(s) pendientes con teórico negativo`]);
+  if(quietos.length) out.push(["--warn", "Sin contar hace 30 min o más: " + quietos.map(e=>esc(e.nombre)).join(", ")]);
+  if(l.diferidas) out.push(["--warn", `${fmt(l.diferidas)} diferida(s) sin resolver`]);
+  return out;
+}
+
+function vistaResumen(t){
+  const l = t.lineas, p = t.productos, proceso = l.contadas - l.cerradas, pend = l.total - l.contadas;
+  const al = alertasTablero(t), rit = t.ritmo.ultima_hora;
+  const el = document.createElement("div");
+  el.innerHTML = `
+    ${al.length ? `<div class="card"><h3>Requiere atención</h3>${al.map(([c, x])=>
+      `<div class="alerta"><i class="punto" style="background:var(${c})"></i>${x}</div>`).join("")}</div>` : ""}
+    <div class="card">
+      <h3>Avance del conteo</h3>
+      <div style="font-size:34px;font-weight:700;line-height:1.1">${pct(l.cerradas, l.total)}%</div>
+      <div class="muted" style="margin-bottom:10px">${fmt(l.cerradas)} de ${fmt(l.total)} líneas cerradas · ${pct(l.valor_cerrado, l.valor_total)}% del valor</div>
+      ${barra(l.cerradas, proceso, pend)}
+      <div class="row" style="margin-top:8px;font-size:12px;flex-wrap:wrap;justify-content:flex-start;gap:4px 14px">
+        <span><i class="punto" style="background:var(--ok)"></i>Cerradas ${fmt(l.cerradas)}</span>
+        <span><i class="punto" style="background:var(--warn)"></i>Por resolver ${fmt(proceso)}</span>
+        <span><i class="punto" style="background:var(--line)"></i>Sin contar ${fmt(pend)}</span>
+      </div>
+      <div class="muted" style="margin-top:12px;font-size:13px">
+        Última hora: <b>${fmt(rit)}</b> líneas con ${fmt(t.ritmo.equipos_hora)} equipo(s).
+        ${!pend ? "No queda nada sin contar." : rit ? `A ese ritmo quedan <b>${fmt(Math.ceil(10 * pend / rit) / 10)} h</b> de conteo.` : ""}
+      </div>
+    </div>
+    <div class="card">
+      <h3>Productos (${fmt(p.total)})</h3>
+      <div class="tiles">
+        ${[["completo", "Completos: todas sus ubicaciones cerradas"], ["parcial", "Parciales: les faltan ubicaciones"],
+           ["recuento", "Contados, con recuento pendiente"], ["sin_contar", "Sin contar nada"]].map(([k, x])=>
+          `<div class="tile" data-av="${k}" style="cursor:pointer"><b>${fmt(p[k])}</b><span>${x}</span></div>`).join("")}
+      </div>
+    </div>
+    <div class="card">
+      <h3>Diferencias hasta ahora</h3>
+      <div class="tiles">
+        <div class="tile"><b>${fmtMoney(l.dif_neta)}</b><span>Neta (sobrante menos faltante)</span></div>
+        <div class="tile"><b>${l.cerradas ? fmt(Math.round(1000 * l.exactas / l.cerradas) / 10) + "%" : "—"}</b><span>Exactitud: líneas cerradas sin diferencia</span></div>
+        <div class="tile"><b>${fmtMoney(l.faltante)}</b><span>Faltante</span></div>
+        <div class="tile"><b>${fmtMoney(l.sobrante)}</b><span>Sobrante</span></div>
+      </div>
+      <div class="muted" style="font-size:12px;margin-top:8px">Solo lo ya contado, contra el teórico del momento en que se contó. No descuenta CICLICO.</div>
+    </div>`;
+  el.querySelectorAll("[data-av]").forEach(x=> x.onclick = ()=>{
+    _prodFiltro = {estado: x.dataset.av, busqueda: "", soloDif: false};
+    _tabVista = "productos"; _prodAbierto = null; cargarProductos();
+  });
+  return el;
+}
+function vistaSectores(t){
+  const el = document.createElement("div");
+  el.className = "card";
+  el.innerHTML = `<h3>Sectores, del más atrasado al más avanzado</h3>` + t.sectores.map(s=>`
+    <div style="padding:12px 0;border-bottom:1px solid var(--line)">
+      <div class="row"><b>${esc(zonaCorta(s.nombre))}</b><b>${pct(s.cerradas, s.lineas)}%</b></div>
+      <div class="muted" style="font-size:12px;margin-bottom:6px">${s.nombres ? esc(s.nombres) : `<span style="color:var(--bad)">Sin equipo</span>`} · ${hace(s.ultima)}</div>
+      ${barra(s.cerradas, s.contadas - s.cerradas, s.lineas - s.contadas)}
+      <div class="row muted" style="font-size:12px;margin-top:6px">
+        <span>${fmt(s.cerradas)}/${fmt(s.lineas)} líneas · quedan ${fmt(s.ubic_pend)} de ${fmt(s.ubic)} ubicaciones</span>
+        <span>dif. ${fmtMoney(s.dif_neta)}</span>
+      </div>
+    </div>`).join("");
+  return el;
+}
+function vistaEquipos(t){
+  const el = document.createElement("div");
+  el.className = "card";
+  el.innerHTML = `<h3>Equipos</h3>` + (t.equipos.length ? t.equipos.map(e=>`
+    <div style="padding:10px 0;border-bottom:1px solid var(--line)">
+      <div class="row"><b>${esc(e.nombre)}</b><span class="muted" style="font-size:12px">${hace(e.ultimo)}</span></div>
+      <div class="row muted" style="font-size:13px"><span>${fmt(e.conteos)} líneas · ${fmt(e.ultima_hora)} en la última hora</span>
+        <span>${pct(e.con_recuento, e.conteos)}% con recuento</span></div>
+    </div>`).join("") : `<div class="empty">Nadie ha contado todavía.</div>`);
+  return el;
+}
+function vistaProductos(){
+  const el = document.createElement("div"), f = _prodFiltro;
+  const filtros = document.createElement("div");
+  filtros.className = "card";
+  filtros.innerHTML = `
+    <input id="tp-busca" placeholder="Buscar SKU o producto…" value="${esc(f.busqueda)}">
+    <select id="tp-estado" style="margin-top:8px">
+      <option value="">Todos los productos</option>
+      ${Object.keys(AVANCE).map(k=>`<option value="${k}" ${k === f.estado ? "selected" : ""}>${AVANCE[k][0]}</option>`).join("")}
+    </select>
+    <label style="display:flex;align-items:center;gap:8px;font-size:14px">
+      <input id="tp-dif" type="checkbox" style="width:auto" ${f.soloDif ? "checked" : ""}> Solo con diferencia</label>`;
+  el.appendChild(filtros);
+  const aplicar = ()=>{
+    const b = filtros.querySelector("#tp-busca");
+    _prodFiltro = {busqueda: b.value.trim(), estado: filtros.querySelector("#tp-estado").value,
+                   soloDif: filtros.querySelector("#tp-dif").checked};
+    b.blur(); _prodAbierto = null; cargarProductos();
+  };
+  filtros.querySelector("#tp-busca").onkeydown = e=>{ if(e.key === "Enter") aplicar(); };
+  filtros.querySelector("#tp-estado").onchange = aplicar;
+  filtros.querySelector("#tp-dif").onchange = aplicar;
+
+  const card = document.createElement("div");
+  card.className = "card";
+  el.appendChild(card);
+  if(_prod === null){ card.innerHTML = `<div class="empty"><span class="spinner"></span><br>Cargando…</div>`; return el; }
+  if(!_prod.length){ card.innerHTML = `<div class="empty">Sin productos con esos filtros.</div>`; return el; }
+  const total = _prod[0].total_filas;
+  card.innerHTML = `<div class="muted" style="font-size:12px">${fmt(total)} producto(s), de mayor a menor diferencia en $${total > _prod.length ? ` (se muestran ${_prod.length}: afina la búsqueda)` : ""}</div>`;
+  _prod.forEach(x=>{
+    const it = document.createElement("div"), [txt, cls] = AVANCE[x.avance], hay = x.contadas > 0;
+    it.style.cssText = "padding:11px 0;border-bottom:1px solid var(--line);cursor:pointer";
+    it.innerHTML = `
+      <div class="row"><b>${esc(x.sku)}</b><span class="pill ${cls}">${txt} ${fmt(x.cerradas)}/${fmt(x.ubicaciones)}</span></div>
+      <div class="muted" style="font-size:12px">${esc(x.producto)}</div>
+      <div class="row" style="font-size:13px;margin-top:3px">
+        <span class="muted">${hay ? `Contado ${fmt(x.contado)} de ${fmt(x.teorico_contado)}` : `Teórico ${fmt(x.teorico_total)}`}${Number(x.ciclico_qty) ? ` · CICLICO ${fmt(x.ciclico_qty)}` : ""}</span>
+        <span>${!hay ? "" : Number(x.diferencia) ? `<b>${conSigno(x.diferencia)}</b> (${fmtMoney(x.valor_diferencia)})` : "cuadra"}</span>
+      </div>
+      <div class="tp-lineas"></div>`;
+    const caja = it.querySelector(".tp-lineas");
+    const abrir = async ()=>{
+      caja.innerHTML = `<span class="spinner"></span>`;
+      try{
+        const ls = await rpc("app_sup_lineas", {p_sesion: S.sesion.sesion_id, p_supervisor: S.usuario.usuario_id, p_sku: x.sku});
+        caja.innerHTML = ls.map(l=>`
+          <div class="salida-chip" style="gap:8px"><span>${esc(l.ubicacion)}${l.empresa ? " · " + esc(l.empresa) : ""}<br>
+            <span class="muted">${esc(zonaCorta(l.zona)) || "sin sector"}${l.ultimo_contador ? " · " + esc(l.ultimo_contador) : ""}</span></span>
+            <span style="text-align:right">${pillEstado(l.estado)}<br>${l.contado === null ? `teórico ${fmt(l.esperado)}`
+              : `${fmt(l.esperado)} → ${fmt(l.contado)}${Number(l.diferencia) ? ` <b>${conSigno(l.diferencia)}</b>` : ""}`}</span></div>`).join("");
+      }catch(e){ caja.textContent = "Error: " + e.message; }
+    };
+    it.onclick = ()=>{
+      if(_prodAbierto === x.sku){ _prodAbierto = null; caja.innerHTML = ""; return; }
+      _prodAbierto = x.sku; abrir();
+    };
+    if(_prodAbierto === x.sku) abrir();
+    card.appendChild(it);
+  });
+  return el;
 }
 function viewSupervisor(){
   const el = document.createElement("div");
   el.appendChild(topbar("Tablero", ()=>{ S.pantalla="menu"; render(); }));
-  const card = document.createElement("div");
-  card.className = "card";
-  if(_kpis === null){
-    card.innerHTML = `<div class="empty"><span class="spinner"></span><br>Cargando…</div>`;
-  } else if(!_kpis.length){
-    card.innerHTML = `<div class="empty">Sin datos todavía.</div>`;
-  } else {
-    const k = _kpis[0];
-    const pares = [
-      ["Líneas", k.lineas], ["Contadas", k.contadas], ["Cerradas", k.cerradas],
-      ["Recuentos pendientes", k.recuentos_pendientes], ["Diferidas", k.diferidas],
-      ["Excepciones", k.excepciones], ["ERI %", k.eri],
-      ["Diferencia bruta", fmtMoney(k.dif_bruta)], ["Diferencia neta", fmtMoney(k.dif_neta)],
-      ["Confiabilidad %", k.confiabilidad],
-    ];
-    card.innerHTML = `<h3>Indicadores</h3>` + pares.map(([t,v])=>`
-      <div class="row" style="padding:8px 0;border-bottom:1px solid var(--line)">
-        <span class="muted">${t}</span><span style="font-weight:700">${v ?? "—"}</span>
-      </div>`).join("");
+  if(_tabError){
+    const e = document.createElement("div");
+    e.className = "card"; e.style.color = "var(--bad)";
+    e.textContent = "No se pudo actualizar: " + _tabError + (_tab ? " Lo de abajo es lo último recibido." : "");
+    el.appendChild(e);
   }
-  el.appendChild(card);
+  if(!_tab){
+    if(!_tabError){
+      const c = document.createElement("div");
+      c.className = "card"; c.innerHTML = `<div class="empty"><span class="spinner"></span><br>Cargando…</div>`;
+      el.appendChild(c);
+    }
+    return el;
+  }
+  const est = document.createElement("div");
+  est.className = "row muted"; est.style.cssText = "font-size:12px;margin-bottom:10px";
+  est.innerHTML = `<span>Actualizado ${_tabHora.toLocaleTimeString("es-CL", {hour:"2-digit", minute:"2-digit", second:"2-digit"})}</span>${pillSync(minutosDesde(_tab.ultima_sync))}`;
+  el.appendChild(est);
 
+  const tabs = document.createElement("div");
+  tabs.className = "tabs";
+  [["resumen","Resumen"],["productos","Productos"],["sectores","Sectores"],["equipos","Equipos"]].forEach(([k, x])=>{
+    const b = document.createElement("div");
+    b.className = "tab" + (k === _tabVista ? " active" : ""); b.textContent = x;
+    b.onclick = ()=>{ _tabVista = k; if(k === "productos") cargarProductos(); else render(); };
+    tabs.appendChild(b);
+  });
+  el.appendChild(tabs);
+  el.appendChild(_tabVista === "productos" ? vistaProductos() : _tabVista === "sectores" ? vistaSectores(_tab)
+    : _tabVista === "equipos" ? vistaEquipos(_tab) : vistaResumen(_tab));
+
+  if(_tabVista !== "resumen") return el;
   const btnDetalle = document.createElement("button");
   btnDetalle.textContent = "Ver detalle línea por línea";
-  btnDetalle.className = "secondary";
-  btnDetalle.style.width = "100%";
-  btnDetalle.style.marginTop = "10px";
+  btnDetalle.className = "secondary"; btnDetalle.style.width = "100%";
   btnDetalle.onclick = ()=>{ S.pantalla = "detalle"; render(); cargarDetalle(); };
   el.appendChild(btnDetalle);
 
-  if(_kpis && _kpis.length){
-    const btnCerrar = document.createElement("button");
-    btnCerrar.textContent = "Cerrar sesión de inventario";
-    btnCerrar.style.width = "100%";
-    btnCerrar.style.marginTop = "10px";
-    btnCerrar.onclick = async ()=>{
-      if(!confirm("¿Cerrar la sesión de inventario? Debe estar todo contado y verificado.")) return;
-      try{
-        const res = await rpc("app_cerrar_sesion", {p_sesion: S.sesion.sesion_id, p_supervisor: S.usuario.usuario_id});
-        const r = res && res[0];
-        toast(r ? r.mensaje : "Listo.");
-        if(r && r.cerrada){ S.sesion = null; S.pantalla = "sesiones"; guardarSesionLocal(); render(); cargarSesionesAbiertas(); }
-      }catch(e){ toast("Error: " + e.message); }
-    };
-    el.appendChild(btnCerrar);
-  }
+  const btnCerrar = document.createElement("button");
+  btnCerrar.textContent = "Cerrar sesión de inventario";
+  btnCerrar.className = "ghost"; btnCerrar.style.cssText = "width:100%;margin-top:10px";
+  btnCerrar.onclick = async ()=>{
+    if(!confirm("¿Cerrar la sesión de inventario? Debe estar todo contado y verificado.")) return;
+    try{
+      const res = await rpc("app_cerrar_sesion", {p_sesion: S.sesion.sesion_id, p_supervisor: S.usuario.usuario_id});
+      const r = res && res[0];
+      toast(r ? r.mensaje : "Listo.");
+      if(r && r.cerrada){ S.sesion = null; S.pantalla = "sesiones"; guardarSesionLocal(); render(); cargarSesionesAbiertas(); }
+    }catch(e){ toast("Error: " + e.message); }
+  };
+  el.appendChild(btnCerrar);
   return el;
 }
 
@@ -1494,7 +1740,7 @@ const ESTADOS_DETALLE = [
 async function cargarDetalle(){
   try{
     const [filas, zonas] = await Promise.all([
-      rpc("app_sup_detalle", {
+      rpc("app_sup_lineas", {
         p_sesion: S.sesion.sesion_id, p_supervisor: S.usuario.usuario_id,
         p_estado: _filtroDetalle.estado || null,
         p_zona: _filtroDetalle.zona || null,
@@ -1575,8 +1821,8 @@ function viewDetalle(){
       <div class="row" style="margin-top:2px;font-size:12px">
         <div>${pillAbc(l.clase_abc)}${l.ultimo_contador ? ` <span class="muted">contó: ${l.ultimo_contador}</span>` : ""}</div>
         <div style="text-align:right">
-          <span class="muted">${fmt(l.esperado)} → ${l.final_qty !== null ? fmt(l.final_qty) : "—"}</span>
-          ${(l.final_qty !== null && l.diferencia != 0) ? ` <b>${l.diferencia > 0 ? "+" : ""}${fmt(l.diferencia)}</b> (${fmtMoney(l.valor_diferencia)})` : ""}
+          <span class="muted">${fmt(l.esperado)} → ${l.contado !== null ? fmt(l.contado) : "—"}</span>
+          ${(l.contado !== null && l.diferencia != 0) ? ` <b>${l.diferencia > 0 ? "+" : ""}${fmt(l.diferencia)}</b> (${fmtMoney(l.valor_diferencia)})` : ""}
           ${(l.ciclico_qty && l.ciclico_qty !== 0) ? ` <span class="muted">· CICLICO ${fmt(l.ciclico_qty)}</span>` : ""}
         </div>
       </div>
