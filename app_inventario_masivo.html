@@ -368,7 +368,7 @@ function viewSesiones(){
       item.onclick = ()=>{
         S.sesion = s;
         // nada de lo cargado del bloque anterior sirve para este
-        _tab = _prod = _detalle = _zonasDetalle = _ubicaciones = _recuentos = _diferidas = _sectores = null;
+        _tab = _alertas = _prod = _detalle = _zonasDetalle = _ubicaciones = _recuentos = _diferidas = _sectores = null;
         _busquedaProd = {texto: "", resultados: []};
         _exe = nuevoExe();
         guardarSesionLocal();
@@ -809,7 +809,7 @@ function viewLineas(){
         acciones.style.cssText = "margin-top:10px;gap:8px";
         acciones.innerHTML = `
           <button class="secondary" style="flex:1">+ Complementar</button>
-          <button class="ghost" style="flex:1">Recontar yo mismo</button>
+          <button class="ghost" style="flex:1">Corregir conteo</button>
         `;
         const [btnComp, btnRe] = acciones.querySelectorAll("button");
         btnComp.onclick = ()=>{
@@ -830,7 +830,7 @@ function viewLineas(){
             p_linea: l.linea_id, p_usuario: S.usuario.usuario_id, p_cantidad: parseFloat(val),
           }).then(res=>{
             const r = res && res[0];
-            toast(`Recontado. Nuevo total: ${fmt(r && r.final_qty)}`);
+            avisarResultado(l.linea_id, r ? r.final_qty : parseFloat(val));
             cargarLineas(S.ubicActual.ubicacion);
           }).catch(e=> toast("Error: " + e.message));
         };
@@ -946,7 +946,7 @@ function viewBuscarProducto(){
         acciones.style.cssText = "margin-top:10px;gap:8px";
         acciones.innerHTML = `
           <button class="secondary" style="flex:1">+ Complementar</button>
-          <button class="ghost" style="flex:1">Recontar yo mismo</button>
+          <button class="ghost" style="flex:1">Corregir conteo</button>
         `;
         const [btnComp, btnRe] = acciones.querySelectorAll("button");
         btnComp.onclick = ()=>{
@@ -967,7 +967,7 @@ function viewBuscarProducto(){
             p_linea: l.linea_id, p_usuario: S.usuario.usuario_id, p_cantidad: parseFloat(val),
           }).then(res=>{
             const r = res && res[0];
-            toast(`Recontado. Nuevo total: ${fmt(r && r.final_qty)}`);
+            avisarResultado(l.linea_id, r ? r.final_qty : parseFloat(val));
             buscarPorSku(_busquedaProd.texto);
           }).catch(e=> toast("Error: " + e.message));
         };
@@ -1159,7 +1159,7 @@ function viewContar(){
       if(r && r.requiere_recuento){
         if(S.sesion.permite_autorecuento){
           l.estado = r.estado;
-          toast("Fuera de tolerancia: hazme el recuento a ciegas ahora mismo.");
+          toast("No cuadra con el sistema: cuenta de nuevo. Esa cantidad queda como definitiva.", 4500);
           S.pantalla = "contar-ciego";
           renderContarCiego();
           return;
@@ -1227,6 +1227,12 @@ function viewRecuentos(){
   el.appendChild(card);
   return el;
 }
+async function avisarResultado(linea, cantidad){
+  let d = null;
+  try{ d = (await rpc("app_resultado_linea", {p_linea: linea}))[0]; }catch(e){}
+  toast(!d ? "Recuento guardado." : `Queda como conteo real: ${fmt(cantidad)}. ` + (Number(d.diferencia)
+    ? `Diferencia ${conSigno(d.diferencia)} (teórico ${fmt(d.teorico)}).` : "Cuadra con el sistema."), 5000);
+}
 function renderContarCiego(){
   const l = S.lineaActual;
   const app = document.getElementById("app");
@@ -1239,7 +1245,7 @@ function renderContarCiego(){
   card.innerHTML = `
     <h2>${l.sku}</h2>
     <div class="muted">${l.producto || ""} · ${S.ubicActual.ubicacion}</div>
-    <div class="muted" style="margin-top:10px;font-size:13px">${pase === 3 ? "<b>3er conteo.</b> " : ""}Cuenta a ciegas: no se muestra el teórico ni el conteo anterior.</div>
+    <div class="muted" style="margin-top:10px;font-size:13px"><b>La cantidad que pongas ahora queda como conteo real.</b> Vuelve a contar lo que ves: no se muestra el teórico ni el conteo anterior.</div>
     <div class="num-row">
       <button id="menos" class="secondary">−</button>
       <input id="cantidad" type="number" inputmode="decimal" step="any">
@@ -1268,8 +1274,8 @@ function renderContarCiego(){
         renderContarCiego();
         return;
       }
-      toast(r && r.estado ? `Resultado: ${r.estado}` : "Recuento guardado.");
       volverDeConteo(true);
+      await avisarResultado(l.linea_id, parseFloat(val));
     }catch(e){
       toast("Error: " + e.message);
       btn.disabled = false; btn.textContent = "Guardar recuento";
@@ -1346,11 +1352,52 @@ const AVANCE = {
   completo: ["Completo", "pill-ok"], recuento: ["En recuento", "pill-warn"],
   parcial: ["Parcial", "pill-c"], sin_contar: ["Sin contar", ""],
 };
+// Unica alerta: producto contado en todos sus registros y con diferencia neta alta.
+let _alertas = null, _umbral = 100000;
+try{ _umbral = Number(localStorage.getItem("inv_umbral_alerta")) || 100000; }catch(e){}
+async function cargarAlertas(){
+  try{
+    _alertas = await rpc("app_sup_alertas", {p_sesion: S.sesion.sesion_id, p_supervisor: S.usuario.usuario_id, p_umbral: _umbral});
+  }catch(e){ _alertas = {error: e.message}; }
+}
+function cardAlertas(){
+  const el = document.createElement("div"), a = _alertas; el.className = "card";
+  const n = Array.isArray(a) && a.length ? a[0].total_filas : 0;
+  el.innerHTML = `<h3>Contados completos con diferencia alta${n ? ` (${fmt(n)})` : ""}</h3>
+    <div class="row" style="font-size:13px;gap:8px"><span class="muted">Avisar desde una diferencia neta de</span>
+      <select id="al-umbral" style="width:auto">${[...new Set([20000, 50000, 100000, 200000, 500000, _umbral])].sort((x, y)=> x - y)
+        .map(v=> `<option value="${v}" ${v === _umbral ? "selected" : ""}>${fmtMoney(v)}</option>`).join("")}</select></div>`;
+  el.querySelector("#al-umbral").onchange = async e=>{
+    _umbral = Number(e.target.value);
+    try{ localStorage.setItem("inv_umbral_alerta", _umbral); }catch(x){}
+    await cargarAlertas(); refrescarTablero();
+  };
+  const caja = document.createElement("div"); caja.style.marginTop = "6px"; el.appendChild(caja);
+  if(!a) caja.innerHTML = `<span class="spinner"></span>`;
+  else if(a.error) caja.innerHTML = `<div style="color:var(--bad);font-size:13px;padding:8px 0">No se pudieron cargar las alertas: ${esc(a.error)}</div>`;
+  else if(!a.length) caja.innerHTML = `<div class="muted" style="font-size:14px;padding:8px 0">Ninguno por ahora.</div>`;
+  else a.forEach(x=>{
+    const it = document.createElement("div");
+    it.style.cssText = "padding:11px 0;border-top:1px solid var(--line);cursor:pointer";
+    it.innerHTML = `<div class="row"><b>${esc(x.sku)}</b><b style="color:var(--bad)">${fmtMoney(x.valor_neta)}</b></div>
+      <div class="muted" style="font-size:12px">${esc(x.producto)}</div>
+      <div class="muted" style="font-size:12px;margin-top:3px">Contado ${fmt(x.contado)} de ${fmt(x.teorico)} en ${fmt(x.ubicaciones)} ubicación(es)${
+        Number(x.ciclico_qty) ? ` · CICLICO ${fmt(x.ciclico_qty)}` : ""} · neta <b>${conSigno(x.neta)}</b></div>`;
+    it.onclick = ()=>{
+      _prodFiltro = {estado: "", busqueda: x.sku, soloDif: false}; _prodAbierto = x.sku;
+      _tabVista = "productos"; _prod = null; cargarProductos(); window.scrollTo(0, 0);
+    };
+    caja.appendChild(it);
+  });
+  if(n > a?.length) caja.insertAdjacentHTML("beforeend", `<div class="muted" style="font-size:12px;padding-top:8px">Se muestran las ${fmt(a.length)} mayores.</div>`);
+  return el;
+}
 async function cargarSupervisor(){
   try{
     _tab = await rpc("app_sup_tablero", {p_sesion: S.sesion.sesion_id, p_supervisor: S.usuario.usuario_id});
     _tabError = null; _tabHora = new Date();
   }catch(e){ _tabError = e.message; }
+  await cargarAlertas();
   if(_tabVista === "productos") await cargarProductos(true);
   refrescarTablero();
 }
@@ -1402,13 +1449,12 @@ function alertasTablero(t){
   return out;
 }
 
+let _opAbierta = false;
 function vistaResumen(t){
   const l = t.lineas, p = t.productos, proceso = l.contadas - l.cerradas, pend = l.total - l.contadas;
   const al = alertasTablero(t), rit = t.ritmo.ultima_hora;
   const el = document.createElement("div");
   el.innerHTML = `
-    ${al.length ? `<div class="card"><h3>Requiere atención</h3>${al.map(([c, x])=>
-      `<div class="alerta"><i class="punto" style="background:var(${c})"></i>${x}</div>`).join("")}</div>` : ""}
     <div class="card">
       <h3>Avance del conteo</h3>
       <div style="font-size:34px;font-weight:700;line-height:1.1">${pct(l.cerradas, l.total)}%</div>
@@ -1443,7 +1489,12 @@ function vistaResumen(t){
         <div class="tile"><b>${fmtMoney(l.sobrante)}</b><span>Sobrante</span></div>
       </div>
       <div class="muted" style="font-size:12px;margin-top:8px">Solo lo ya contado, contra el teórico del momento en que se contó. No descuenta CICLICO.</div>
-    </div>`;
+    </div>
+    ${al.length ? `<details class="card" id="tab-op" ${_opAbierta ? "open" : ""}><summary class="muted" style="font-size:13px;cursor:pointer">Estado de la operación (${al.length})</summary>${al.map(([, x])=>
+      `<div class="muted" style="font-size:13px;padding-top:8px">${x}</div>`).join("")}</details>` : ""}`;
+  el.prepend(cardAlertas());
+  const op = el.querySelector("#tab-op");
+  if(op) op.ontoggle = ()=>{ _opAbierta = op.open; };
   el.querySelectorAll("[data-av]").forEach(x=> x.onclick = ()=>{
     _prodFiltro = {estado: x.dataset.av, busqueda: "", soloDif: false};
     _tabVista = "productos"; _prodAbierto = null; cargarProductos();
