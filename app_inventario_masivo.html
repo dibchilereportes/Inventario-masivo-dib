@@ -459,6 +459,7 @@ async function cargarUbicaciones(){
 }
 function zonaCorta(nombre){
   if(!nombre) return "";
+  if(nombre.startsWith("NO CONTAR")) return "OUTLET y MERMA";
   const partes = nombre.split(" + ");
   if(partes.length <= 1) return nombre;
   return `${partes[0]} (+${partes.length - 1} zonas más en tu sector)`;
@@ -538,7 +539,7 @@ function renderListaUbicaciones(){
       card.appendChild(fin);
     }
     // Orden de trabajo: rack primero; despues los grupos de zonas chicas, SROOM y QA.
-    const turno = z=> /^QA/.test(z) ? 3 : /SROOM|^Entrada/.test(z) ? 2 : z.includes(" + ") ? 1 : 0;
+    const turno = z=> z.startsWith("NO CONTAR") ? 4 : /^QA/.test(z) ? 3 : /SROOM|^Entrada/.test(z) ? 2 : z.includes(" + ") ? 1 : 0;
     zonas.filter(z=> falta(z)).sort((a, b)=> turno(a) - turno(b)).concat(listas).forEach(zona=>{
       const n = falta(zona), abierta = n || filtro || _zonasAbiertas.has(zona);
       const head = document.createElement("div");
@@ -1509,7 +1510,7 @@ function vistaSectores(t){
   el.innerHTML = `<h3>Sectores, del más atrasado al más avanzado</h3>` + t.sectores.map(s=>`
     <div style="padding:12px 0;border-bottom:1px solid var(--line)">
       <div class="row"><b>${esc(zonaCorta(s.nombre))}</b><b>${pct(s.cerradas, s.lineas)}%</b></div>
-      <div class="muted" style="font-size:12px;margin-bottom:6px">${s.nombres ? esc(s.nombres) : s.cerradas >= s.lineas ? "Cerrado" : s.nombre.startsWith("NO CONTAR") ? "No se cuenta" : `<span style="color:var(--bad)">Sin equipo</span>`} · ${hace(s.ultima)}</div>
+      <div class="muted" style="font-size:12px;margin-bottom:6px">${s.nombres ? esc(s.nombres) : s.cerradas >= s.lineas ? "Cerrado" : s.nombre.startsWith("NO CONTAR") ? "Por definir" : `<span style="color:var(--bad)">Sin equipo</span>`} · ${hace(s.ultima)}</div>
       ${barra(s.cerradas, s.contadas - s.cerradas, s.lineas - s.contadas)}
       <div class="row muted" style="font-size:12px;margin-top:6px">
         <span>${fmt(s.cerradas)}/${fmt(s.lineas)} líneas · quedan ${fmt(s.ubic_pend)} de ${fmt(s.ubic)} ubicaciones</span>
@@ -1921,17 +1922,17 @@ function viewAsignacion(){
     ["En conteo", _sectores.filter(z=> !z.completo && equipo(z).length)],
     ["Sin equipo", libres],
     ["Cerrados", _sectores.filter(z=> z.completo && !equipo(z).length && !noContar(z))],
-    ["No se cuentan", _sectores.filter(z=> noContar(z) && !equipo(z).length)],
+    ["Por definir: OUTLET y MERMA", _sectores.filter(z=> noContar(z) && !equipo(z).length)],
   ];
   grupos.filter(g=> g[1].length).forEach(([titulo, lista])=>{
   const tit = document.createElement("h3");
   tit.style.cssText = "margin:18px 2px 8px";
   tit.textContent = `${titulo} (${lista.length})`;
   el.appendChild(tit);
-  if(titulo === "Cerrados" || titulo === "No se cuentan"){
+  if(titulo === "Cerrados"){
     const c = document.createElement("div"); c.className = "card";
     c.innerHTML = lista.map(z=> `<div class="row" style="padding:7px 0;font-size:14px"><span>${esc(z.nombre)}</span>
-      <span class="muted" style="font-size:12px">${titulo === "Cerrados" ? (z.total ? `${fmt(z.total)} líneas ✓` : "nada que contar") : `${fmt(z.total)} líneas`}</span></div>`).join("");
+      <span class="muted" style="font-size:12px">${z.total ? `${fmt(z.total)} líneas ✓` : "nada que contar"}</span></div>`).join("");
     el.appendChild(c);
     return;
   }
@@ -1942,7 +1943,7 @@ function viewAsignacion(){
     const asignados = z.asignados || [];
     card.innerHTML = `
       <div class="row">
-        <div style="font-weight:600">${z.nombre}</div>
+        <div style="font-weight:600">${esc(noContar(z) ? zonaCorta(z.nombre) : z.nombre)}</div>
         <div class="muted" style="font-size:12px;white-space:nowrap">${fmt(z.cerradas)}/${fmt(z.total)}</div>
       </div>
       ${z.completo ? "" : `<div class="muted" style="font-size:12px;margin-top:4px">${[z.sinContar ? `faltan ${fmt(z.sinContar)} por contar` : "",
