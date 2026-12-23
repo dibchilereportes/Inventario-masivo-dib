@@ -240,6 +240,7 @@ function render(){
   else if(S.pantalla === "asignar") app.appendChild(viewAsignacion());
   else if(S.pantalla === "tolerancias") app.appendChild(viewTolerancias());
   else if(S.pantalla === "detalle") app.appendChild(viewDetalle());
+  else if(S.pantalla === "exentos") app.appendChild(viewExentos());
   else if(S.pantalla === "buscarProducto") app.appendChild(viewBuscarProducto());
   _marcarPantallaEnHistorial();
 }
@@ -369,6 +370,7 @@ function viewSesiones(){
         // nada de lo cargado del bloque anterior sirve para este
         _tab = _prod = _detalle = _zonasDetalle = _ubicaciones = _recuentos = _diferidas = _sectores = null;
         _busquedaProd = {texto: "", resultados: []};
+        _exe = nuevoExe();
         guardarSesionLocal();
         S.pantalla = "menu";
         render();
@@ -423,6 +425,7 @@ function viewMenu(){
     <button id="m-diferidas" class="secondary" style="width:100%">Diferidas</button>
     ${S.usuario.rol === "supervisor" ? `<button id="m-sup" class="secondary" style="width:100%">Tablero supervisor</button>` : ""}
     ${S.usuario.rol === "supervisor" ? `<button id="m-asignar" class="secondary" style="width:100%">Asignar equipos</button>` : ""}
+    ${S.usuario.rol === "supervisor" ? `<button id="m-exe" class="secondary" style="width:100%">Productos sin conteo</button>` : ""}
     ${S.usuario.rol === "supervisor" ? `<button id="m-tol" class="secondary" style="width:100%">Tolerancias</button>` : ""}
     <button id="m-salir" class="ghost" style="width:100%">Cambiar de sesión / salir</button>
   `;
@@ -435,6 +438,8 @@ function viewMenu(){
   if(sup) sup.onclick = ()=>{ S.pantalla="supervisor"; render(); cargarSupervisor(); };
   const asig = card.querySelector("#m-asignar");
   if(asig) asig.onclick = ()=>{ S.pantalla="asignar"; render(); cargarAsignacion(); };
+  const exe = card.querySelector("#m-exe");
+  if(exe) exe.onclick = ()=>{ S.pantalla="exentos"; render(); cargarExentos(); };
   const tol = card.querySelector("#m-tol");
   if(tol) tol.onclick = ()=>{ S.pantalla="tolerancias"; render(); cargarTolerancias(); };
   card.querySelector("#m-salir").onclick = ()=>{
@@ -732,6 +737,7 @@ function pillEstado(e){
     ajustada: ["Resuelta por supervisor", "pill-ok"],
     diferida: ["Diferida", "pill-warn"],
     resuelta: ["Diferida — resuelta", "pill-ok"],
+    no_requiere: ["No requiere conteo", "pill-c"],
   };
   const [txt, cls] = map[e] || [e, "muted"];
   return cls === "muted" ? `<span class="muted">${txt}</span>` : `<span class="pill ${cls}">${txt}</span>`;
@@ -751,9 +757,10 @@ function viewLineas(){
     S.lineasUbicacion.forEach(l=>{
       const item = document.createElement("div");
       const pideRecuento = l.estado === "verificacion" || l.estado === "verif3";
-      item.className = (l.estado === "pendiente" || pideRecuento) ? "list-item" : "card";
+      const exenta = l.estado === "no_requiere";
+      item.className = (l.estado === "pendiente" || pideRecuento || exenta) ? "list-item" : "card";
       if(l.estado === "pendiente" || pideRecuento) item.style.cursor = "pointer";
-      const cerrada = l.estado !== "pendiente" && !pideRecuento;
+      const cerrada = l.estado !== "pendiente" && !pideRecuento && !exenta;
       item.innerHTML = `
         <div class="row" style="align-items:flex-start">
           <div>
@@ -766,7 +773,7 @@ function viewLineas(){
           <div style="text-align:right">
             <div class="muted" style="font-size:12px">teórico</div>
             <div style="font-weight:700">${fmt(l.esperado)}</div>
-            ${l.estado !== "pendiente" ? `
+            ${(l.estado !== "pendiente" && !exenta) ? `
               <div class="muted" style="font-size:12px;margin-top:6px">total actual</div>
               <div style="font-weight:700">${fmt(l.final_qty ?? l.contado)}</div>
               ${(l.final_qty !== null && l.final_qty !== l.contado) ? `
@@ -886,9 +893,10 @@ function viewBuscarProducto(){
     _busquedaProd.resultados.forEach(l=>{
       const item = document.createElement("div");
       const pideRecuento = l.estado === "verificacion" || l.estado === "verif3";
-      item.className = (l.estado === "pendiente" || pideRecuento) ? "list-item" : "card";
+      const exenta = l.estado === "no_requiere";
+      item.className = (l.estado === "pendiente" || pideRecuento || exenta) ? "list-item" : "card";
       if(l.estado === "pendiente" || pideRecuento) item.style.cursor = "pointer";
-      const cerrada = l.estado !== "pendiente" && !pideRecuento;
+      const cerrada = l.estado !== "pendiente" && !pideRecuento && !exenta;
       item.innerHTML = `
         <div class="row" style="align-items:flex-start">
           <div>
@@ -901,7 +909,7 @@ function viewBuscarProducto(){
           <div style="text-align:right">
             <div class="muted" style="font-size:12px">teórico</div>
             <div style="font-weight:700">${fmt(l.esperado)}</div>
-            ${l.estado !== "pendiente" ? `
+            ${(l.estado !== "pendiente" && !exenta) ? `
               <div class="muted" style="font-size:12px;margin-top:6px">total actual</div>
               <div style="font-weight:700">${fmt(l.final_qty ?? l.contado)}</div>
               ${(l.final_qty !== null && l.final_qty !== l.contado) ? `
@@ -1393,6 +1401,8 @@ function vistaResumen(t){
         <span><i class="punto" style="background:var(--warn)"></i>Por resolver ${fmt(proceso)}</span>
         <span><i class="punto" style="background:var(--line)"></i>Sin contar ${fmt(pend)}</span>
       </div>
+      ${t.exentas && t.exentas.lineas ? `<div class="muted" style="margin-top:12px;font-size:13px">
+        Aparte, <b>${fmt(t.exentas.lineas)}</b> línea(s) de ${fmt(t.exentas.productos)} producto(s) no requieren conteo: ${fmt(t.exentas.unidades)} unidades, ${fmtMoney(t.exentas.valor)}.</div>` : ""}
       <div class="muted" style="margin-top:12px;font-size:13px">
         Última hora: <b>${fmt(rit)}</b> líneas con ${fmt(t.ritmo.equipos_hora)} equipo(s).
         ${!pend ? "No queda nada sin contar." : rit ? `A ese ritmo quedan <b>${fmt(Math.ceil(10 * pend / rit) / 10)} h</b> de conteo.` : ""}
@@ -1567,6 +1577,155 @@ function viewSupervisor(){
   return el;
 }
 
+/* ------------------------- PRODUCTOS SIN CONTEO ------------------------------ */
+// El supervisor define que productos no se cuentan (ej: contenedor controlado
+// en la recepcion). Siguen en el inventario, con la cantidad de Odoo.
+const nuevoExe = ()=>({vista: "marcar", filtros: null, f: {}, res: null, sel: new Set(), nota: "",
+                       solo: false, lista: null, selQuitar: new Set(), n: 0});
+let _exe = nuevoExe();
+const _supArgs = ()=>({p_sesion: S.sesion.sesion_id, p_supervisor: S.usuario.usuario_id});
+function pintarExentos(){ if(S.pantalla === "exentos"){ const y = window.scrollY; render(); window.scrollTo(0, y); } }
+async function cargarExentos(){
+  const e = _exe;
+  try{
+    [e.filtros, e.lista] = await Promise.all([rpc("app_sup_filtros", _supArgs()), rpc("app_sup_exentos", _supArgs())]);
+  }catch(x){ toast("Error: " + x.message); e.filtros = e.filtros || []; e.lista = e.lista || []; }
+  pintarExentos();
+}
+async function buscarExentar(){
+  const e = _exe, n = ++e.n;
+  e.res = null; e.sel = new Set(); e.buscando = true; pintarExentos();
+  try{
+    const r = await rpc("app_sup_buscar_exentar", {..._supArgs(), p_categoria: e.f.categoria || null,
+      p_familia: e.f.familia || null, p_subfamilia: e.f.subfamilia || null,
+      p_texto: e.f.texto || null, p_ubicacion: e.f.ubicacion || null});
+    if(n === e.n) e.res = r;
+  }catch(x){ toast("Error: " + x.message); if(n === e.n) e.res = []; }
+  e.buscando = false; pintarExentos();
+}
+function viewExentos(){
+  const el = document.createElement("div"), e = _exe;
+  el.appendChild(topbar("Productos sin conteo", ()=>{ S.pantalla="menu"; render(); }));
+  if(e.filtros === null){
+    const c = document.createElement("div"); c.className = "card";
+    c.innerHTML = `<div class="empty"><span class="spinner"></span><br>Cargando…</div>`;
+    el.appendChild(c); return el;
+  }
+  const tabs = document.createElement("div"); tabs.className = "tabs";
+  [["marcar", "Elegir productos"], ["lista", `Ya definidos (${fmt((e.lista || []).length)})`]].forEach(([k, x])=>{
+    const b = document.createElement("div"); b.className = "tab" + (e.vista === k ? " active" : ""); b.textContent = x;
+    b.onclick = ()=>{ e.vista = k; render(); }; tabs.appendChild(b);
+  });
+  el.appendChild(tabs);
+  el.appendChild(e.vista === "lista" ? vistaYaExentos() : vistaElegirExentos());
+  return el;
+}
+// Lista con casillas. Marcar no redibuja la pantalla: solo cambia el resumen.
+function listaConCasillas(card, filas, sel, detalle, alCambiar){
+  const todos = document.createElement("label");
+  todos.style.cssText = "display:flex;align-items:center;gap:10px;font-size:14px;font-weight:600;margin:0 0 6px";
+  todos.innerHTML = `<input type="checkbox" style="width:20px;height:20px;flex:none"> <span>Seleccionar los ${fmt(filas.length)}</span>`;
+  const ct = todos.querySelector("input"), cajas = [];
+  const cambio = ()=>{ ct.checked = sel.size === filas.length; alCambiar(); };
+  ct.onchange = ()=>{ filas.forEach((x, i)=>{ cajas[i].checked = ct.checked; ct.checked ? sel.add(x.sku) : sel.delete(x.sku); }); cambio(); };
+  card.appendChild(todos);
+  filas.forEach(x=>{
+    const it = document.createElement("label");
+    it.style.cssText = "display:flex;gap:10px;align-items:flex-start;padding:10px 0;margin:0;border-top:1px solid var(--line);color:var(--ink);font-size:14px;cursor:pointer";
+    it.innerHTML = `<input type="checkbox" style="width:20px;height:20px;flex:none;margin-top:1px" ${sel.has(x.sku) ? "checked" : ""}>
+      <span style="min-width:0;flex:1"><b>${esc(x.sku)}</b><br><span class="muted" style="font-size:12px">${esc(x.producto)}</span>${detalle(x)}</span>`;
+    const c = it.querySelector("input"); cajas.push(c);
+    c.onchange = ()=>{ c.checked ? sel.add(x.sku) : sel.delete(x.sku); cambio(); };
+    card.appendChild(it);
+  });
+  cambio();
+}
+function vistaElegirExentos(){
+  const e = _exe, f = e.f, el = document.createElement("div");
+  const card = document.createElement("div"); card.className = "card";
+  const opciones = (campo, previos)=> [...new Set(e.filtros.filter(x=> previos.every(p=> !f[p] || x[p] === f[p])).map(x=> x[campo]))].sort();
+  const sel = (id, txt, campo, previos)=> `<select id="${id}" style="margin-top:8px"><option value="">${txt}</option>${
+    opciones(campo, previos).map(o=> `<option ${o === f[campo] ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
+  card.innerHTML = `
+    <div class="muted" style="font-size:13px">Busca los productos que no quieres contar. Siguen en el inventario con la cantidad de Odoo y sin diferencia.</div>
+    ${sel("ex-cat", "Todas las categorías", "categoria", [])}
+    ${sel("ex-fam", "Todas las familias", "familia", ["categoria"])}
+    ${sel("ex-sub", "Todas las subfamilias", "subfamilia", ["categoria", "familia"])}
+    <input id="ex-txt" style="margin-top:8px" placeholder="SKU o nombre (opcional)" value="${esc(f.texto)}">
+    <input id="ex-ubi" style="margin-top:8px" placeholder="Ubicación contiene… ej: Entrada (opcional)" value="${esc(f.ubicacion)}">
+    <button id="ex-ir" style="width:100%;margin-top:10px">Buscar</button>`;
+  const q = s=> card.querySelector(s);
+  const leer = ()=>{ f.texto = q("#ex-txt").value.trim(); f.ubicacion = q("#ex-ubi").value.trim(); };
+  q("#ex-cat").onchange = ev=>{ leer(); f.categoria = ev.target.value; f.familia = f.subfamilia = ""; render(); };
+  q("#ex-fam").onchange = ev=>{ leer(); f.familia = ev.target.value; f.subfamilia = ""; render(); };
+  q("#ex-sub").onchange = ev=>{ leer(); f.subfamilia = ev.target.value; };
+  const ir = ()=>{ leer(); if(document.activeElement) document.activeElement.blur(); e.solo = false; buscarExentar(); };
+  q("#ex-ir").onclick = ir;
+  [q("#ex-txt"), q("#ex-ubi")].forEach(i=> i.onkeydown = ev=>{ if(ev.key === "Enter") ir(); });
+  el.appendChild(card);
+  if(!e.res && !e.buscando) return el;
+
+  const lista = document.createElement("div"); lista.className = "card"; el.appendChild(lista);
+  if(e.buscando){ lista.innerHTML = `<div class="empty"><span class="spinner"></span><br>Buscando…</div>`; return el; }
+  if(!e.res.length){ lista.innerHTML = `<div class="empty">No hay productos por contar con esos filtros.</div>`; return el; }
+  const total = e.res[0].total_filas, pie = document.createElement("div"); pie.className = "card";
+  if(total > e.res.length) lista.innerHTML = `<div style="font-size:13px;color:var(--bad);margin-bottom:8px">Hay ${fmt(total)} productos y se muestran ${fmt(e.res.length)}: afina los filtros o hazlo por partes.</div>`;
+  const ub = f.ubicacion;
+  pie.innerHTML = `
+    <div id="ex-res" style="font-weight:600"></div>
+    ${ub ? `<div style="margin-top:10px;font-size:14px">
+      <label style="display:flex;gap:8px;color:var(--ink);font-size:14px"><input type="radio" name="ex-alc" value="todo" style="width:auto" ${e.solo ? "" : "checked"}><span><b>Todo el producto</b>, también donde se guarde después</span></label>
+      <label style="display:flex;gap:8px;color:var(--ink);font-size:14px"><input type="radio" name="ex-alc" value="solo" style="width:auto" ${e.solo ? "checked" : ""}><span><b>Solo en "${esc(ub)}"</b>. Si se mueve a otra ubicación, ahí sí se cuenta</span></label></div>` : ""}
+    <div id="ex-aviso" style="font-size:13px;color:var(--warn);margin-top:8px"></div>
+    <input id="ex-nota" style="margin-top:10px" placeholder="Motivo, ej: contenedor controlado en recepción" value="${esc(e.nota)}">
+    <button id="ex-ok" style="width:100%;margin-top:10px"></button>`;
+  const resumen = ()=>{
+    const m = e.res.filter(x=> e.sel.has(x.sku)), sum = k=> m.reduce((a, x)=> a + Number(x[k]), 0);
+    const otras = ub ? sum("otras") : 0, con = m.filter(x=> Number(x.contadas)).length;
+    const lin = sum("pendientes") + (ub && !e.solo ? otras : 0);
+    pie.querySelector("#ex-res").textContent = m.length ? `${fmt(m.length)} producto(s), ${fmt(lin)} línea(s)` : "Nada seleccionado";
+    pie.querySelector("#ex-aviso").textContent = [
+      otras && !e.solo ? `Ojo: incluye ${fmt(otras)} línea(s) fuera de "${ub}", que tampoco se contarán.` : "",
+      con ? `${fmt(con)} producto(s) ya tienen algún conteo: lo contado se mantiene.` : ""].filter(Boolean).join(" ");
+    const b = pie.querySelector("#ex-ok"); b.disabled = !m.length; b.textContent = m.length ? `Marcar: no requieren conteo` : "Selecciona productos";
+  };
+  listaConCasillas(lista, e.res, e.sel, x=> `<br><span style="font-size:12px">${esc(x.subfamilia || x.familia || "")} · ${fmt(x.unidades)} un. · ${fmtMoney(x.valor)}</span>
+    <br><span class="muted" style="font-size:12px;overflow-wrap:anywhere">${esc(x.ubicaciones)}${ub && Number(x.otras) ? ` · y ${fmt(x.otras)} ubicación(es) más` : ""}</span>`, resumen);
+  pie.querySelectorAll("[name=ex-alc]").forEach(i=> i.onchange = ()=>{ e.solo = i.value === "solo" && i.checked; resumen(); });
+  pie.querySelector("#ex-nota").oninput = ev=>{ e.nota = ev.target.value; };
+  pie.querySelector("#ex-ok").onclick = async ev=>{
+    if(!confirm(`¿Dejar ${e.sel.size} producto(s) sin conteo? Se asumirá la cantidad de Odoo.`)) return;
+    ev.target.disabled = true;
+    try{
+      const n = await rpc("app_sup_eximir", {..._supArgs(), p_skus: [...e.sel], p_ubicacion: e.solo ? ub : "", p_nota: e.nota});
+      toast(`Listo: ${fmt(n)} línea(s) ya no requieren conteo.`, 4000);
+      e.res = null; e.sel = new Set(); await cargarExentos();
+    }catch(x){ toast("Error: " + x.message); ev.target.disabled = false; }
+  };
+  el.appendChild(pie);
+  return el;
+}
+function vistaYaExentos(){
+  const e = _exe, el = document.createElement("div"), card = document.createElement("div");
+  card.className = "card"; el.appendChild(card);
+  if(!e.lista || !e.lista.length){ card.innerHTML = `<div class="empty">Todos los productos requieren conteo.</div>`; return el; }
+  const btn = document.createElement("button"); btn.className = "secondary"; btn.style.width = "100%";
+  listaConCasillas(card, e.lista, e.selQuitar, x=> `<br><span style="font-size:12px">${esc(x.subfamilia || x.familia || "")} · ${fmt(x.lineas)} línea(s) · ${fmt(x.unidades)} un. · ${fmtMoney(x.valor)}</span>
+    <br><span class="muted" style="font-size:12px">${x.alcance ? `Solo en ${esc(x.alcance)}` : "Todo el producto"}${x.nota ? " · " + esc(x.nota) : ""} · ${esc(x.definido_por)}, ${fmtFecha(x.definido_en)}</span>`,
+    ()=>{ btn.disabled = !e.selQuitar.size; btn.textContent = e.selQuitar.size ? `Volver a contar ${fmt(e.selQuitar.size)} producto(s)` : "Selecciona para volver a contar"; });
+  btn.onclick = async ()=>{
+    if(!confirm(`¿Volver a pedir el conteo de ${e.selQuitar.size} producto(s)?`)) return;
+    btn.disabled = true;
+    try{
+      const n = await rpc("app_sup_volver_a_contar", {..._supArgs(), p_skus: [...e.selQuitar]});
+      toast(`Listo: ${fmt(n)} línea(s) vuelven a estar por contar.`, 4000);
+      e.selQuitar = new Set(); await cargarExentos();
+    }catch(x){ toast("Error: " + x.message); btn.disabled = false; }
+  };
+  el.appendChild(btn);
+  return el;
+}
+
 /* ------------------------------- ASIGNAR EQUIPOS ------------------------------ */
 let _sectores = null;
 let _usuariosDisp = null;
@@ -1736,6 +1895,7 @@ const ESTADOS_DETALLE = [
   ["confirmada", "Confirmada"], ["descartada", "Descartada"],
   ["arbitraje", "Con el supervisor"], ["ajustada", "Resuelta por supervisor"],
   ["diferida", "Diferida"], ["resuelta", "Diferida — resuelta"],
+  ["no_requiere", "No requiere conteo (administración)"],
 ];
 async function cargarDetalle(){
   try{
