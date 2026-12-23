@@ -450,6 +450,7 @@ function viewMenu(){
 
 /* ---------------------------- UBICACIONES --------------------------------- */
 let _ubicaciones = null;
+let _zonasAbiertas = new Set();   // sectores terminados que el contador desplegó
 async function cargarUbicaciones(){
   try{
     _ubicaciones = await rpc("app_mis_ubicaciones", {p_sesion: S.sesion.sesion_id, p_usuario: S.usuario.usuario_id});
@@ -527,12 +528,29 @@ function renderListaUbicaciones(){
   } else if(filtradas.length === 0){
     card.innerHTML = `<div class="empty">Sin resultados para "${_filtroUbic}".</div>`;
   } else {
-    Object.keys(sectores).forEach(zona=>{
+    // Primero lo que falta; un sector terminado baja al final, plegado.
+    const falta = z=> todas.filter(u=> u.zona === z).reduce((a, u)=> a + (u.lineas - u.contadas), 0);
+    const zonas = Object.keys(sectores), listas = zonas.filter(z=> !falta(z));
+    if(!todas.some(u=> u.lineas > u.contadas)){
+      const fin = document.createElement("div");
+      fin.className = "empty";
+      fin.innerHTML = `<b style="color:var(--ok)">Terminaste todo lo asignado.</b><br>Revisa "Recuentos pendientes" en el menú y avisa al supervisor para que te asigne otro sector.`;
+      card.appendChild(fin);
+    }
+    zonas.filter(z=> falta(z)).concat(listas).forEach(zona=>{
+      const n = falta(zona), abierta = n || filtro || _zonasAbiertas.has(zona);
       const head = document.createElement("div");
-      head.className = "muted";
-      head.style.cssText = "font-size:12px;font-weight:600;padding:10px 2px 4px";
-      head.textContent = "Sector: " + zonaCorta(zona);
+      head.className = "row";
+      head.style.cssText = "font-size:13px;font-weight:600;padding:12px 2px 6px";
+      head.innerHTML = `<span>Sector ${esc(zonaCorta(zona))}</span>${n
+        ? `<span class="muted" style="font-weight:400">faltan ${fmt(n)} líneas</span>`
+        : `<span class="pill pill-ok">Terminado ${filtro ? "" : abierta ? "▴" : "▾"}</span>`}`;
+      if(!n && !filtro){
+        head.style.cursor = "pointer";
+        head.onclick = ()=>{ _zonasAbiertas.has(zona) ? _zonasAbiertas.delete(zona) : _zonasAbiertas.add(zona); renderListaUbicaciones(); };
+      }
       card.appendChild(head);
+      if(!abierta) return;
       sectores[zona].forEach(u=>{
       const pend = u.lineas - u.contadas;
       const item = document.createElement("div");
@@ -1371,7 +1389,7 @@ const conSigno = n => (n > 0 ? "+" : "") + fmt(n);
 
 function alertasTablero(t){
   const l = t.lineas, out = [], min = minutosDesde(t.ultima_sync);
-  const sinEq = t.sectores.filter(s=> s.lineas && !s.equipos && s.cerradas < s.lineas);
+  const sinEq = t.sectores.filter(s=> s.lineas && !s.equipos && s.cerradas < s.lineas && !s.nombre.startsWith("NO CONTAR"));
   const quietos = t.equipos.filter(e=>{ const m = minutosDesde(e.ultimo); return m >= 30 && m < 600; });
   if(min === null || min >= 30) out.push(["--bad", min === null ? "Nunca se ha sincronizado con Odoo" : `Sin sincronizar con Odoo ${hace(t.ultima_sync)}: revisa el PC del sync`]);
   if(l.sin_sector) out.push(["--bad", `${fmt(l.sin_sector)} línea(s) sin sector: ningún equipo las ve`]);
@@ -1438,7 +1456,7 @@ function vistaSectores(t){
   el.innerHTML = `<h3>Sectores, del más atrasado al más avanzado</h3>` + t.sectores.map(s=>`
     <div style="padding:12px 0;border-bottom:1px solid var(--line)">
       <div class="row"><b>${esc(zonaCorta(s.nombre))}</b><b>${pct(s.cerradas, s.lineas)}%</b></div>
-      <div class="muted" style="font-size:12px;margin-bottom:6px">${s.nombres ? esc(s.nombres) : `<span style="color:var(--bad)">Sin equipo</span>`} · ${hace(s.ultima)}</div>
+      <div class="muted" style="font-size:12px;margin-bottom:6px">${s.nombres ? esc(s.nombres) : s.cerradas >= s.lineas ? "Cerrado" : s.nombre.startsWith("NO CONTAR") ? "No se cuenta" : `<span style="color:var(--bad)">Sin equipo</span>`} · ${hace(s.ultima)}</div>
       ${barra(s.cerradas, s.contadas - s.cerradas, s.lineas - s.contadas)}
       <div class="row muted" style="font-size:12px;margin-top:6px">
         <span>${fmt(s.cerradas)}/${fmt(s.lineas)} líneas · quedan ${fmt(s.ubic_pend)} de ${fmt(s.ubic)} ubicaciones</span>
@@ -1580,6 +1598,7 @@ function viewSupervisor(){
 /* ------------------------- PRODUCTOS SIN CONTEO ------------------------------ */
 // El supervisor define que productos no se cuentan (ej: contenedor controlado
 // en la recepcion). Siguen en el inventario, con la cantidad de Odoo.
+const sinTilde = x=> String(x || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 const nuevoExe = ()=>({vista: "marcar", filtros: null, f: {}, res: null, sel: new Set(), nota: "",
                        solo: false, lista: null, selQuitar: new Set(), n: 0});
 let _exe = nuevoExe();
@@ -1648,6 +1667,8 @@ function vistaElegirExentos(){
     opciones(campo, previos).map(o=> `<option ${o === f[campo] ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
   card.innerHTML = `
     <div class="muted" style="font-size:13px">Busca los productos que no quieres contar. Siguen en el inventario con la cantidad de Odoo y sin diferencia.</div>
+    <input id="ex-bf" style="margin-top:8px" placeholder="Buscar familia o subfamilia… ej: kendi" autocomplete="off">
+    <div id="ex-sug"></div>
     ${sel("ex-cat", "Todas las categorías", "categoria", [])}
     ${sel("ex-fam", "Todas las familias", "familia", ["categoria"])}
     ${sel("ex-sub", "Todas las subfamilias", "subfamilia", ["categoria", "familia"])}
@@ -1659,6 +1680,34 @@ function vistaElegirExentos(){
   q("#ex-cat").onchange = ev=>{ leer(); f.categoria = ev.target.value; f.familia = f.subfamilia = ""; render(); };
   q("#ex-fam").onchange = ev=>{ leer(); f.familia = ev.target.value; f.subfamilia = ""; render(); };
   q("#ex-sub").onchange = ev=>{ leer(); f.subfamilia = ev.target.value; };
+  // Buscador: acota por parte del nombre, sin importar tildes ni orden de palabras.
+  q("#ex-bf").oninput = ev=>{
+    const pal = sinTilde(ev.target.value).split(/\s+/).filter(Boolean), caja = q("#ex-sug");
+    caja.innerHTML = "";
+    if(!pal.length) return;
+    const op = new Map(), calza = x=> pal.every(w=> sinTilde(x).includes(w));
+    const suma = (k, o, n)=>{ if(!op.has(k)) op.set(k, {...o, n: 0}); op.get(k).n += Number(n); };
+    e.filtros.filter(x=> !f.categoria || x.categoria === f.categoria).forEach(x=>{
+      if(calza(x.familia)) suma("f|" + x.familia, {familia: x.familia, subfamilia: ""}, x.productos);
+      if(calza(x.familia + " " + x.subfamilia)) suma("s|" + x.familia + "|" + x.subfamilia, {familia: x.familia, subfamilia: x.subfamilia}, x.productos);
+    });
+    const todas = [...op.values()].sort((a, b)=> (a.subfamilia ? 1 : 0) - (b.subfamilia ? 1 : 0)
+      || a.familia.localeCompare(b.familia) || a.subfamilia.localeCompare(b.subfamilia));
+    if(!todas.length){ caja.innerHTML = `<div class="muted" style="font-size:13px;padding:10px 2px">Ninguna familia o subfamilia calza${f.categoria ? ` en ${esc(f.categoria)}` : ""}.</div>`; return; }
+    todas.slice(0, 40).forEach(o=>{
+      const it = document.createElement("div");
+      it.className = "list-item"; it.style.cursor = "pointer";
+      it.innerHTML = `<div><div style="font-weight:600">${esc(o.subfamilia || o.familia)}</div>
+        <div class="muted" style="font-size:12px">${o.subfamilia ? `Subfamilia de ${esc(o.familia)}` : "Toda la familia"}</div></div>
+        <span class="muted" style="font-size:12px;white-space:nowrap">${fmt(o.n)} prod.</span>`;
+      it.onclick = ()=>{ f.familia = o.familia; f.subfamilia = o.subfamilia; ir(); };
+      caja.appendChild(it);
+    });
+    if(todas.length > 40){
+      const m = document.createElement("div"); m.className = "muted"; m.style.cssText = "font-size:12px;padding:8px 2px";
+      m.textContent = `Hay ${fmt(todas.length - 40)} más: escribe otra palabra para acotar.`; caja.appendChild(m);
+    }
+  };
   const ir = ()=>{ leer(); if(document.activeElement) document.activeElement.blur(); e.solo = false; buscarExentar(); };
   q("#ex-ir").onclick = ir;
   [q("#ex-txt"), q("#ex-ubi")].forEach(i=> i.onkeydown = ev=>{ if(ev.key === "Enter") ir(); });
@@ -1731,13 +1780,50 @@ let _sectores = null;
 let _usuariosDisp = null;
 async function cargarAsignacion(){
   try{
-    const [sec, us] = await Promise.all([
+    const [sec, us, tab] = await Promise.all([
       rpc("app_sup_sectores", {p_sesion: S.sesion.sesion_id, p_supervisor: S.usuario.usuario_id}),
       rpc("app_sup_usuarios", {p_supervisor: S.usuario.usuario_id}),
+      rpc("app_sup_tablero", {p_sesion: S.sesion.sesion_id, p_supervisor: S.usuario.usuario_id}),
     ]);
+    // El tablero trae lo realmente cerrado (sin recuentos pendientes ni exentas).
+    const av = {}; tab.sectores.forEach(s=> av[s.id] = s);
+    sec.forEach(z=>{
+      const s = av[z.zona_id] || {lineas: 0, contadas: 0, cerradas: 0};
+      Object.assign(z, {total: s.lineas, cerradas: s.cerradas, sinContar: s.lineas - s.contadas, porResolver: s.contadas - s.cerradas});
+      z.completo = z.cerradas >= z.total;
+    });
     _sectores = sec; _usuariosDisp = us;
   }catch(e){ toast("Error: " + e.message); _sectores = []; _usuariosDisp = []; }
   if(S.pantalla === "asignar") render();
+}
+// Cerrar un sector = todo contado y resuelto: libera al equipo y, de una vez,
+// le entrega el siguiente. Lo contado no cambia. Si despues un movimiento de
+// Odoo crea una linea nueva ahi, el sector vuelve solo a "Sin equipo".
+function agregarCierreSector(card, z, asignados, libres){
+  card.querySelector(".sel-usuario").parentElement.remove();
+  const conMas = asignados.every(a=> _sectores.some(o=> !o.completo && (o.asignados || []).some(x=> x.usuario_id === a.usuario_id)));
+  const caja = document.createElement("div");
+  caja.style.marginTop = "12px";
+  caja.innerHTML = `
+    <div class="muted" style="font-size:12px;margin-bottom:4px">Siguiente sector para ${esc(asignados.map(a=> a.nombre).join(", "))}</div>
+    <select><option value="">${conMas ? "Ninguno: ya tiene otro asignado" : "Ninguno por ahora"}</option>${libres.map((o, i)=>
+      `<option value="${o.zona_id}" ${!conMas && i === 0 ? "selected" : ""}>${esc(zonaCorta(o.nombre))} · ${fmt(o.sinContar)} por contar</option>`).join("")}</select>
+    <button style="width:100%;margin-top:8px"></button>`;
+  const sel = caja.querySelector("select"), b = caja.querySelector("button");
+  const texto = ()=> b.textContent = sel.value ? "Cerrar y asignar el siguiente" : "Cerrar sector";
+  sel.onchange = texto; texto();
+  b.onclick = async ()=>{
+    b.disabled = true;
+    try{
+      const sup = {p_supervisor: S.usuario.usuario_id};
+      // Primero se entrega el nuevo: si falla la señal, nadie queda sin sector.
+      if(sel.value) for(const a of asignados) await rpc("app_sup_asignar", {p_zona: sel.value, p_usuario: a.usuario_id, ...sup});
+      for(const a of asignados) await rpc("app_sup_desasignar", {p_zona: z.zona_id, p_usuario: a.usuario_id, ...sup});
+      toast(`${zonaCorta(z.nombre)} cerrado.`);
+    }catch(e){ toast("Error: " + e.message); }
+    cargarAsignacion();
+  };
+  card.appendChild(caja);
 }
 function viewAsignacion(){
   const el = document.createElement("div");
@@ -1758,8 +1844,45 @@ function viewAsignacion(){
     return el;
   }
   const contadores = (_usuariosDisp || []).filter(u => u.rol === "contador");
+  const noContar = z=> z.nombre.startsWith("NO CONTAR");
+  const equipo = z=> z.asignados || [];
+  const libres = _sectores.filter(z=> !z.completo && !equipo(z).length && !noContar(z));
 
-  _sectores.forEach(z=>{
+  // Quien esta libre: es a quien hay que darle otro sector.
+  const res = document.createElement("div");
+  res.className = "card";
+  res.innerHTML = `<h3>Contadores</h3>` + contadores.map(u=>{
+    const suyos = _sectores.filter(z=> equipo(z).some(a=> a.usuario_id === u.usuario_id));
+    const act = suyos.filter(z=> !z.completo), n = act.reduce((a, z)=> a + z.sinContar, 0);
+    return `<div class="row" style="padding:7px 0;border-bottom:1px solid var(--line);font-size:14px">
+      <div style="min-width:0"><b>${esc(u.nombre)}</b>
+        <div class="muted" style="font-size:12px">${suyos.length ? suyos.map(z=> esc(zonaCorta(z.nombre)) + (z.completo ? " ✓" : "")).join(", ") : "Sin sector"}</div></div>
+      ${n ? `<span class="muted" style="font-size:12px;white-space:nowrap">faltan ${fmt(n)}</span>`
+          : act.length ? `<span class="pill pill-warn">Con recuentos</span>`
+          : suyos.length ? `<span class="pill pill-ok">Terminó</span>` : `<span class="pill pill-c">Libre</span>`}</div>`;
+  }).join("");
+  el.appendChild(res);
+
+  const grupos = [
+    ["Completos: listos para cerrar", _sectores.filter(z=> z.completo && equipo(z).length)],
+    ["En conteo", _sectores.filter(z=> !z.completo && equipo(z).length)],
+    ["Sin equipo", libres],
+    ["Cerrados", _sectores.filter(z=> z.completo && !equipo(z).length && !noContar(z))],
+    ["No se cuentan", _sectores.filter(z=> noContar(z) && !equipo(z).length)],
+  ];
+  grupos.filter(g=> g[1].length).forEach(([titulo, lista])=>{
+  const tit = document.createElement("h3");
+  tit.style.cssText = "margin:18px 2px 8px";
+  tit.textContent = `${titulo} (${lista.length})`;
+  el.appendChild(tit);
+  if(titulo === "Cerrados" || titulo === "No se cuentan"){
+    const c = document.createElement("div"); c.className = "card";
+    c.innerHTML = lista.map(z=> `<div class="row" style="padding:7px 0;font-size:14px"><span>${esc(z.nombre)}</span>
+      <span class="muted" style="font-size:12px">${titulo === "Cerrados" ? (z.total ? `${fmt(z.total)} líneas ✓` : "nada que contar") : `${fmt(z.total)} líneas`}</span></div>`).join("");
+    el.appendChild(c);
+    return;
+  }
+  lista.forEach(z=>{
     const card = document.createElement("div");
     card.className = "card";
     card.style.marginBottom = "10px";
@@ -1767,8 +1890,10 @@ function viewAsignacion(){
     card.innerHTML = `
       <div class="row">
         <div style="font-weight:600">${z.nombre}</div>
-        <div class="muted" style="font-size:12px">${fmt(z.contadas)}/${fmt(z.lineas)} contadas</div>
+        <div class="muted" style="font-size:12px;white-space:nowrap">${fmt(z.cerradas)}/${fmt(z.total)}</div>
       </div>
+      ${z.completo ? "" : `<div class="muted" style="font-size:12px;margin-top:4px">${[z.sinContar ? `faltan ${fmt(z.sinContar)} por contar` : "",
+        z.porResolver ? `${fmt(z.porResolver)} con recuento o por resolver` : ""].filter(Boolean).join(" · ")}</div>`}
       <div class="chips" style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px"></div>
       <div class="row" style="margin-top:10px;gap:8px">
         <select class="sel-usuario" style="flex:1"></select>
@@ -1812,7 +1937,9 @@ function viewAsignacion(){
         cargarAsignacion();
       }catch(e){ toast("Error: " + e.message); }
     };
+    if(z.completo) agregarCierreSector(card, z, asignados, libres);
     el.appendChild(card);
+  });
   });
   return el;
 }
