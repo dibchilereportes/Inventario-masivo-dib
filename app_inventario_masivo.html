@@ -537,7 +537,9 @@ function renderListaUbicaciones(){
       fin.innerHTML = `<b style="color:var(--ok)">Terminaste todo lo asignado.</b><br>Revisa "Recuentos pendientes" en el menú y avisa al supervisor para que te asigne otro sector.`;
       card.appendChild(fin);
     }
-    zonas.filter(z=> falta(z)).concat(listas).forEach(zona=>{
+    // Orden de trabajo: rack primero; despues los grupos de zonas chicas, SROOM y QA.
+    const turno = z=> /^QA/.test(z) ? 3 : /SROOM|^Entrada/.test(z) ? 2 : z.includes(" + ") ? 1 : 0;
+    zonas.filter(z=> falta(z)).sort((a, b)=> turno(a) - turno(b)).concat(listas).forEach(zona=>{
       const n = falta(zona), abierta = n || filtro || _zonasAbiertas.has(zona);
       const head = document.createElement("div");
       head.className = "row";
