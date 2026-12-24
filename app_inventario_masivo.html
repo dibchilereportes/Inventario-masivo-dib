@@ -218,10 +218,15 @@ function cargarSesionLocal(){
     if(d.usuario && d.sesion){ S.usuario = d.usuario; S.sesion = d.sesion; S.pantalla = "menu"; }
   }catch(e){}
 }
+// Sale del todo: olvida usuario e inventario en este celular y vuelve al ingreso.
 function cerrarSesionLocal(){
   try{ localStorage.removeItem(KEY_SESION); }catch(e){}
-  S.usuario = null; S.sesion = null; S.pantalla = "login";
-  render();
+  S.usuario = null; S.sesion = null; S.ubicActual = S.lineaActual = S.lineasUbicacion = null;
+  _tab = _alertas = _prod = _detalle = _zonasDetalle = _ubicaciones = _recuentos = _diferidas = _sectores = _personas = null;
+  _busquedaProd = {texto: "", resultados: []}; _nombres = {}; _sesiones = null; _filtroUbic = "";
+  S.pantalla = "login";
+  document.querySelectorAll("[data-capa]").forEach(c=> c.remove());
+  render(); window.scrollTo(0, 0);
 }
 
 /* ------------------------------- render raíz ----------------------------- */
@@ -269,7 +274,7 @@ window.addEventListener("popstate", ev=>{
   const capas = document.querySelectorAll("[data-capa]");
   if(capas.length){ capas[capas.length - 1].remove(); return; }   // primero cierra la ventana abierta
   if(_ultimoBack) _ultimoBack();
-  else if(S.pantalla === "menu") toast('Para salir usa "Cambiar de sesión / salir".');
+  else if(S.pantalla === "menu" || S.pantalla === "sesiones") toast('Para salir usa "Cerrar sesión".');
 });
 // Segundo seguro en celulares: si aun asi se fuera a cerrar o recargar, pregunta.
 window.addEventListener("beforeunload", ev=>{
@@ -378,7 +383,7 @@ async function cargarSesionesAbiertas(){
 
 function viewSesiones(){
   const el = document.createElement("div");
-  el.appendChild(topbar("Elige sesión", ()=>{ S.usuario=null; S.pantalla="login"; render(); }));
+  el.appendChild(topbar("Elige inventario", null));
   const card = document.createElement("div");
   card.className = "card";
   if(_sesiones === null){
@@ -389,7 +394,7 @@ function viewSesiones(){
   } else {
     // El supervisor decide cuales ven los contadores (paso 48).
     const administra = S.usuario.rol === "supervisor" && _sesiones.some(s=> typeof s.visible === "boolean");
-    card.innerHTML = `<h3>Sesiones abiertas</h3>` + (administra
+    card.innerHTML = `<h3>Inventarios abiertos</h3>` + (administra
       ? `<div class="muted" style="font-size:13px;margin-bottom:4px">Los contadores ven solo los que dicen "Visible". Ocultar no cierra ni borra nada.</div>` : "");
     [..._sesiones].sort((a, b)=> (a.visible === false) - (b.visible === false)).forEach(s=>{
       const item = document.createElement("div");
@@ -433,6 +438,10 @@ function viewSesiones(){
   el.appendChild(card);
   const btnReload = card.querySelector("#btn-reload");
   if(btnReload) btnReload.onclick = ()=>{ _sesiones = null; render(); cargarSesionesAbiertas(); };
+  const fuera = document.createElement("button");
+  fuera.id = "s-salir"; fuera.className = "ghost"; fuera.style.cssText = "width:100%;margin-top:12px;color:var(--bad)";
+  fuera.textContent = "Cerrar sesión"; fuera.onclick = cerrarSesionLocal;
+  el.appendChild(fuera);
   return el;
 }
 
@@ -498,7 +507,8 @@ function viewMenu(){
     ${S.usuario.rol === "supervisor" ? `<button id="m-nombres" class="secondary" style="width:100%">Nombres de contadores</button>` : ""}
     ${S.usuario.rol === "supervisor" ? `<button id="m-exe" class="secondary" style="width:100%">Productos sin conteo</button>` : ""}
     ${S.usuario.rol === "supervisor" ? `<button id="m-tol" class="secondary" style="width:100%">Tolerancias</button>` : ""}
-    <button id="m-salir" class="ghost" style="width:100%">Cambiar de sesión / salir</button>
+    <button id="m-cambiar" class="ghost" style="width:100%">Cambiar de inventario</button>
+    <button id="m-salir" class="ghost" style="width:100%;color:var(--bad)">Cerrar sesión</button>
   `;
   el.appendChild(card);
   card.querySelector("#m-ubic").onclick = ()=>{ S.pantalla="ubicaciones"; render(); cargarUbicaciones(); };
@@ -515,7 +525,8 @@ function viewMenu(){
   if(exe) exe.onclick = ()=>{ S.pantalla="exentos"; render(); cargarExentos(); };
   const tol = card.querySelector("#m-tol");
   if(tol) tol.onclick = ()=>{ S.pantalla="tolerancias"; render(); cargarTolerancias(); };
-  card.querySelector("#m-salir").onclick = ()=>{
+  card.querySelector("#m-salir").onclick = cerrarSesionLocal;
+  card.querySelector("#m-cambiar").onclick = ()=>{
     S.sesion = null; S.pantalla = "sesiones"; guardarSesionLocal(); render(); cargarSesionesAbiertas();
   };
   return el;
@@ -1710,10 +1721,10 @@ function viewSupervisor(){
   el.appendChild(btnDetalle);
 
   const btnCerrar = document.createElement("button");
-  btnCerrar.textContent = "Cerrar sesión de inventario";
+  btnCerrar.textContent = "Cerrar inventario (definitivo)";
   btnCerrar.className = "ghost"; btnCerrar.style.cssText = "width:100%;margin-top:10px";
   btnCerrar.onclick = async ()=>{
-    if(!confirm("¿Cerrar la sesión de inventario? Debe estar todo contado y verificado.")) return;
+    if(!confirm("¿Cerrar este inventario para todos? No se podrá seguir contando. Debe estar todo contado y verificado.")) return;
     try{
       const res = await rpc("app_cerrar_sesion", {p_sesion: S.sesion.sesion_id, p_supervisor: S.usuario.usuario_id});
       const r = res && res[0];
