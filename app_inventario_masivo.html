@@ -27,7 +27,7 @@
     --bad:#f0695f; --bad-bg:#3a1917; --info-bg:#192033;
   }
   *{box-sizing:border-box}
-  html,body{margin:0;padding:0}
+  html,body{margin:0;padding:0;overscroll-behavior-y:contain}   /* deslizar hacia abajo no recarga la app */
   body{
     background:var(--bg); color:var(--ink);
     font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
@@ -243,27 +243,37 @@ function render(){
   else if(S.pantalla === "nombres") app.appendChild(viewNombres());
   else if(S.pantalla === "exentos") app.appendChild(viewExentos());
   else if(S.pantalla === "buscarProducto") app.appendChild(viewBuscarProducto());
-  _marcarPantallaEnHistorial();
 }
 
-// --- Atrapa el boton "atras" del celular/navegador para que NO cierre la
-// app: cada cambio de pantalla deja una entrada de historial propia, y al
-// apretar atras se consume esa entrada (popstate) y se simula el mismo click
-// que el boton "<-" de la topbar, en vez de dejar que el navegador se salga.
+// --- Boton "atras" del celular: nunca debe sacar al contador de la app.
+// Chrome se salta las entradas de historial creadas sin un toque del usuario
+// (por eso dos "atras" seguidos se salian). Aqui cada toque suma UNA entrada,
+// hasta un tope: queda siempre un colchon y cada "atras" gasta solo una. La
+// app hace lo mismo que su flecha de volver.
 let _ultimoBack = null;
-let _pantallaMarcada = null;
-function _marcarPantallaEnHistorial(){
-  if(_pantallaMarcada === S.pantalla) return;   // un refresco no es un cambio de pantalla
-  _pantallaMarcada = S.pantalla;
-  history.pushState({app: true, pantalla: S.pantalla}, "", location.href);
+const TOPE_ATRAS = 40;
+let _colchon = (history.state && history.state.i) || 0;
+if(!_colchon) history.replaceState({app: true, i: 0}, "");
+function _sumarColchon(){
+  if(_colchon >= TOPE_ATRAS) return;
+  _colchon++;
+  history.pushState({app: true, i: _colchon}, "");
 }
-window.addEventListener("popstate", ()=>{
-  // vuelve a ocupar la entrada que se acaba de consumir, asi la proxima vez
-  // que aprieten atras se puede seguir atrapando
-  history.pushState({app: true, pantalla: S.pantalla}, "", location.href);
+document.addEventListener("click", _sumarColchon, true);
+document.addEventListener("keydown", e=>{ if(e.key === "Enter") _sumarColchon(); }, true);
+window.addEventListener("popstate", ev=>{
+  const i = (ev.state && ev.state.i) || 0, adelante = i > _colchon;
+  _colchon = i;
+  if(!_colchon) _sumarColchon();             // ultimo recurso: se acabo el colchon
+  if(adelante) return;                       // boton "adelante": no hacer nada
+  const capas = document.querySelectorAll("[data-capa]");
+  if(capas.length){ capas[capas.length - 1].remove(); return; }   // primero cierra la ventana abierta
   if(_ultimoBack) _ultimoBack();
-  // si no hay "atras" definido (p.ej. estas en el menu principal), se
-  // absorbe el apreton sin hacer nada -- mejor que cerrar la app de golpe.
+  else if(S.pantalla === "menu") toast('Para salir usa "Cambiar de sesión / salir".');
+});
+// Segundo seguro en celulares: si aun asi se fuera a cerrar o recargar, pregunta.
+window.addEventListener("beforeunload", ev=>{
+  if(S.usuario && matchMedia("(pointer: coarse)").matches){ ev.preventDefault(); ev.returnValue = ""; }
 });
 
 // Nombre de la persona que usa cada contador en este inventario (lo define el supervisor).
@@ -646,6 +656,7 @@ function abrirUbicacionNueva(){
   let skuSel = null;
 
   const overlay = document.createElement("div");
+  overlay.dataset.capa = "1";          // "atras" la cierra
   overlay.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:40;display:flex;align-items:flex-end";
   overlay.innerHTML = `
     <div class="card" style="width:100%;margin:0;border-radius:16px 16px 0 0;max-height:92vh;overflow:auto">
@@ -1048,6 +1059,7 @@ function viewBuscarProducto(){
 
 function abrirAgregarProducto(){
   const overlay = document.createElement("div");
+  overlay.dataset.capa = "1";          // "atras" la cierra
   overlay.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:40;display:flex;align-items:flex-end";
   overlay.innerHTML = `
     <div class="card" style="width:100%;margin:0;border-radius:16px 16px 0 0;max-height:80vh;overflow:auto">
@@ -1124,6 +1136,7 @@ function continuarAgregarProducto(sku, producto){
 // empresas conocidas, nunca texto digitado.
 function elegirEmpresaAgregarProducto(onElegida){
   const overlay = document.createElement("div");
+  overlay.dataset.capa = "1";          // "atras" la cierra
   overlay.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:41;display:flex;align-items:flex-end";
   overlay.innerHTML = `
     <div class="card" style="width:100%;margin:0;border-radius:16px 16px 0 0">
@@ -1348,7 +1361,6 @@ function renderContarCiego(){
     }
   };
   input.focus();
-  _marcarPantallaEnHistorial();
 }
 
 /* -------------------------------- DIFERIDAS --------------------------------- */
