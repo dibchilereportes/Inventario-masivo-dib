@@ -356,8 +356,8 @@ async function cargarSesionesAbiertas(){
     const [abiertas, permitidas] = await Promise.all([rpc("app_sesiones_abiertas", {}),
       rpc("app_sesiones_permitidas", {p_usuario: S.usuario.usuario_id})
         .catch(e=>{ if(/app_sesiones_permitidas/.test(e.message)) return null; throw e; })]);   // falta el paso 46: no bloquea
-    const ok = permitidas && new Set(permitidas.map(x=> x.sesion_id));
-    _sesiones = abiertas.filter(s=> !ok || ok.has(s.sesion_id))
+    const ok = permitidas && new Map(permitidas.map(x=> [x.sesion_id, x.visible]));
+    _sesiones = abiertas.filter(s=> !ok || ok.has(s.sesion_id)).map(s=> ({...s, visible: ok ? ok.get(s.sesion_id) : undefined}))
       .filter(s=> S.usuario.rol === "supervisor" || esDeSuBodega(S.usuario.nombre, s));
   }catch(e){
     toast("Error cargando sesiones: " + e.message);
@@ -377,8 +377,11 @@ function viewSesiones(){
     card.innerHTML = `<div class="empty">No hay sesiones de inventario abiertas ahora.<br><br>
       <button class="secondary" id="btn-reload">Reintentar</button></div>`;
   } else {
-    card.innerHTML = `<h3>Sesiones abiertas</h3>`;
-    _sesiones.forEach(s=>{
+    // El supervisor decide cuales ven los contadores (paso 48).
+    const administra = S.usuario.rol === "supervisor" && _sesiones.some(s=> typeof s.visible === "boolean");
+    card.innerHTML = `<h3>Sesiones abiertas</h3>` + (administra
+      ? `<div class="muted" style="font-size:13px;margin-bottom:4px">Los contadores ven solo los que dicen "Visible". Ocultar no cierra ni borra nada.</div>` : "");
+    [..._sesiones].sort((a, b)=> (a.visible === false) - (b.visible === false)).forEach(s=>{
       const item = document.createElement("div");
       item.className = "list-item";
       item.style.cursor = "pointer";
@@ -390,7 +393,20 @@ function viewSesiones(){
             ${s.categorias && s.categorias.length ? " · " + s.categorias.join(", ") : ""}
           </div>
         </div>
-        <span class="muted">&rsaquo;</span>`;
+        ${administra ? `<button class="${s.visible ? "secondary" : "ghost"}" data-ver style="flex:none;padding:8px 12px;font-size:13px">${s.visible ? "Visible" : "Oculto"}</button>`
+          : `<span class="muted">&rsaquo;</span>`}`;
+      if(administra && !s.visible) item.firstElementChild.style.opacity = ".6";
+      const ver = item.querySelector("[data-ver]");
+      if(ver) ver.onclick = async ev=>{
+        ev.stopPropagation();
+        if(!confirm(s.visible ? `¿Ocultar "${s.nombre}" a los contadores? No se cierra ni se borra nada.` : `¿Mostrar "${s.nombre}" a los contadores?`)) return;
+        ver.disabled = true;
+        try{
+          await rpc("app_sup_visibilidad", {p_sesion: s.sesion_id, p_supervisor: S.usuario.usuario_id, p_visible: !s.visible});
+          toast(s.visible ? "Oculto para los contadores." : "Visible para los contadores.");
+        }catch(e){ toast("Error: " + e.message); }
+        cargarSesionesAbiertas();
+      };
       item.onclick = ()=>{
         S.sesion = s;
         // nada de lo cargado del bloque anterior sirve para este
@@ -434,6 +450,15 @@ function viewMenu(){
   };
   saludar(); el.appendChild(hola);
   cargarNombres().then(()=>{ if(S.pantalla === "menu") saludar(); });
+  // Si el supervisor oculto o cerro este inventario, el contador vuelve a elegir.
+  if(S.usuario.rol !== "supervisor"){
+    const id = S.sesion.sesion_id;
+    rpc("app_sesiones_permitidas", {p_usuario: S.usuario.usuario_id}).then(l=>{
+      if(S.pantalla !== "menu" || !S.sesion || S.sesion.sesion_id !== id || l.some(x=> x.sesion_id === id)) return;
+      S.sesion = null; S.pantalla = "sesiones"; guardarSesionLocal(); _sesiones = null; render(); cargarSesionesAbiertas();
+      toast("Ese inventario ya no está disponible. Elige otro.", 5000);
+    }).catch(()=>{});
+  }
 
   const syncCard = document.createElement("div");
   syncCard.className = "card row";
