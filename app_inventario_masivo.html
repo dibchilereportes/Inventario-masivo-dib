@@ -330,9 +330,20 @@ function viewLogin(){
 
 /* ------------------------------ SESIONES --------------------------------- */
 let _sesiones = [];
+// Bodega 56 tiene su propio equipo (Decoex1, Decoex2...): cada contador ve solo
+// los inventarios de su bodega. El supervisor, los que permita usuario.bodega.
+function esDeSuBodega(nombre, sesion){
+  const deco = (sesion.bodegas && sesion.bodegas.length ? sesion.bodegas : [sesion.bodega]).includes("Bodega 56");
+  return /^decoex/i.test(nombre) === deco;
+}
 async function cargarSesionesAbiertas(){
   try{
-    _sesiones = await rpc("app_sesiones_abiertas", {});
+    const [abiertas, permitidas] = await Promise.all([rpc("app_sesiones_abiertas", {}),
+      rpc("app_sesiones_permitidas", {p_usuario: S.usuario.usuario_id})
+        .catch(e=>{ if(/app_sesiones_permitidas/.test(e.message)) return null; throw e; })]);   // falta el paso 46: no bloquea
+    const ok = permitidas && new Set(permitidas.map(x=> x.sesion_id));
+    _sesiones = abiertas.filter(s=> !ok || ok.has(s.sesion_id))
+      .filter(s=> S.usuario.rol === "supervisor" || esDeSuBodega(S.usuario.nombre, s));
   }catch(e){
     toast("Error cargando sesiones: " + e.message);
     _sesiones = [];
@@ -1897,7 +1908,7 @@ function viewAsignacion(){
     el.appendChild(card);
     return el;
   }
-  const contadores = (_usuariosDisp || []).filter(u => u.rol === "contador");
+  const contadores = (_usuariosDisp || []).filter(u => u.rol === "contador" && esDeSuBodega(u.nombre, S.sesion));
   const noContar = z=> z.nombre.startsWith("NO CONTAR");
   const equipo = z=> z.asignados || [];
   const libres = _sectores.filter(z=> !z.completo && !equipo(z).length && !noContar(z));
