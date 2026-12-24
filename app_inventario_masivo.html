@@ -240,6 +240,7 @@ function render(){
   else if(S.pantalla === "asignar") app.appendChild(viewAsignacion());
   else if(S.pantalla === "tolerancias") app.appendChild(viewTolerancias());
   else if(S.pantalla === "detalle") app.appendChild(viewDetalle());
+  else if(S.pantalla === "nombres") app.appendChild(viewNombres());
   else if(S.pantalla === "exentos") app.appendChild(viewExentos());
   else if(S.pantalla === "buscarProducto") app.appendChild(viewBuscarProducto());
   _marcarPantallaEnHistorial();
@@ -265,6 +266,20 @@ window.addEventListener("popstate", ()=>{
   // absorbe el apreton sin hacer nada -- mejor que cerrar la app de golpe.
 });
 
+// Nombre de la persona que usa cada contador en este inventario (lo define el supervisor).
+let _nombres = {};
+async function cargarNombres(){
+  try{
+    const res = await rpc("app_nombres_sesion", {p_sesion: S.sesion.sesion_id}), m = {};
+    res.forEach(x=> m[x.usuario] = x.persona);
+    _nombres = m;
+  }catch(e){}      // sin nombres se sigue viendo "Contador N"
+}
+// "Contador 3" -> "Alan González"; con ambos -> "Alan González (Contador 3)"
+function quien(txt, ambos){
+  return String(txt || "").replace(/(?:Contador |Decoex)\d+/g, u=> _nombres[u] ? _nombres[u] + (ambos ? ` (${u})` : "") : u);
+}
+
 function topbar(titulo, onBack){
   _ultimoBack = onBack || null;
   const bar = document.createElement("div");
@@ -275,7 +290,7 @@ function topbar(titulo, onBack){
       <h1 style="margin:0">${titulo}</h1>
     </div>
     <div class="muted" style="font-size:12px;text-align:right">
-      ${S.usuario ? S.usuario.nombre : ""}<br>${S.sesion ? S.sesion.nombre : ""}
+      <span id="tb-quien">${S.usuario ? esc(quien(S.usuario.nombre)) : ""}</span><br>${S.sesion ? S.sesion.nombre : ""}
     </div>
   `;
   if(onBack) bar.querySelector("#btn-back").onclick = onBack;
@@ -381,7 +396,7 @@ function viewSesiones(){
         // nada de lo cargado del bloque anterior sirve para este
         _tab = _alertas = _prod = _detalle = _zonasDetalle = _ubicaciones = _recuentos = _diferidas = _sectores = null;
         _busquedaProd = {texto: "", resultados: []};
-        _exe = nuevoExe();
+        _exe = nuevoExe(); _nombres = {}; _personas = null;
         guardarSesionLocal();
         S.pantalla = "menu";
         render();
@@ -410,6 +425,15 @@ function pillSync(min){
 function viewMenu(){
   const el = document.createElement("div");
   el.appendChild(topbar("Menú", null));
+  const hola = document.createElement("div");
+  hola.style.cssText = "margin:0 2px 12px;font-size:16px";
+  const saludar = ()=>{
+    const n = _nombres[S.usuario.nombre];
+    hola.innerHTML = n ? `Hola, <b>${esc(n)}</b> <span class="muted" style="font-size:13px">· ${esc(S.usuario.nombre)}</span>` : "";
+    const tb = document.getElementById("tb-quien"); if(tb) tb.textContent = quien(S.usuario.nombre);
+  };
+  saludar(); el.appendChild(hola);
+  cargarNombres().then(()=>{ if(S.pantalla === "menu") saludar(); });
 
   const syncCard = document.createElement("div");
   syncCard.className = "card row";
@@ -436,6 +460,7 @@ function viewMenu(){
     <button id="m-diferidas" class="secondary" style="width:100%">Diferidas</button>
     ${S.usuario.rol === "supervisor" ? `<button id="m-sup" class="secondary" style="width:100%">Tablero supervisor</button>` : ""}
     ${S.usuario.rol === "supervisor" ? `<button id="m-asignar" class="secondary" style="width:100%">Asignar equipos</button>` : ""}
+    ${S.usuario.rol === "supervisor" ? `<button id="m-nombres" class="secondary" style="width:100%">Nombres de contadores</button>` : ""}
     ${S.usuario.rol === "supervisor" ? `<button id="m-exe" class="secondary" style="width:100%">Productos sin conteo</button>` : ""}
     ${S.usuario.rol === "supervisor" ? `<button id="m-tol" class="secondary" style="width:100%">Tolerancias</button>` : ""}
     <button id="m-salir" class="ghost" style="width:100%">Cambiar de sesión / salir</button>
@@ -449,6 +474,8 @@ function viewMenu(){
   if(sup) sup.onclick = ()=>{ S.pantalla="supervisor"; render(); cargarSupervisor(); };
   const asig = card.querySelector("#m-asignar");
   if(asig) asig.onclick = ()=>{ S.pantalla="asignar"; render(); cargarAsignacion(); };
+  const nom = card.querySelector("#m-nombres");
+  if(nom) nom.onclick = ()=>{ S.pantalla="nombres"; _personas = null; render(); cargarPersonas(); };
   const exe = card.querySelector("#m-exe");
   if(exe) exe.onclick = ()=>{ S.pantalla="exentos"; render(); cargarExentos(); };
   const tol = card.querySelector("#m-tol");
@@ -1411,6 +1438,7 @@ async function cargarSupervisor(){
     _tab = await rpc("app_sup_tablero", {p_sesion: S.sesion.sesion_id, p_supervisor: S.usuario.usuario_id});
     _tabError = null; _tabHora = new Date();
   }catch(e){ _tabError = e.message; }
+  await cargarNombres();
   await cargarAlertas();
   if(_tabVista === "productos") await cargarProductos(true);
   refrescarTablero();
@@ -1458,7 +1486,7 @@ function alertasTablero(t){
   if(l.sin_empresa) out.push(["--bad", `${fmt(l.sin_empresa)} línea(s) sin empresa`]);
   if(l.arbitraje) out.push(["--bad", `${fmt(l.arbitraje)} línea(s) con 3 conteos distintos: las resuelves tú`]);
   if(l.negativas) out.push(["--warn", `${fmt(l.negativas)} línea(s) pendientes con teórico negativo`]);
-  if(quietos.length) out.push(["--warn", "Sin contar hace 30 min o más: " + quietos.map(e=>esc(e.nombre)).join(", ")]);
+  if(quietos.length) out.push(["--warn", "Sin contar hace 30 min o más: " + quietos.map(e=>esc(quien(e.nombre))).join(", ")]);
   if(l.diferidas) out.push(["--warn", `${fmt(l.diferidas)} diferida(s) sin resolver`]);
   return out;
 }
@@ -1521,7 +1549,7 @@ function vistaSectores(t){
   el.innerHTML = `<h3>Sectores, del más atrasado al más avanzado</h3>` + t.sectores.map(s=>`
     <div style="padding:12px 0;border-bottom:1px solid var(--line)">
       <div class="row"><b>${esc(zonaCorta(s.nombre))}</b><b>${pct(s.cerradas, s.lineas)}%</b></div>
-      <div class="muted" style="font-size:12px;margin-bottom:6px">${s.nombres ? esc(s.nombres) : s.cerradas >= s.lineas ? "Cerrado" : s.nombre.startsWith("NO CONTAR") ? "Por definir" : `<span style="color:var(--bad)">Sin equipo</span>`} · ${hace(s.ultima)}</div>
+      <div class="muted" style="font-size:12px;margin-bottom:6px">${s.nombres ? esc(quien(s.nombres)) : s.cerradas >= s.lineas ? "Cerrado" : s.nombre.startsWith("NO CONTAR") ? "Por definir" : `<span style="color:var(--bad)">Sin equipo</span>`} · ${hace(s.ultima)}</div>
       ${barra(s.cerradas, s.contadas - s.cerradas, s.lineas - s.contadas)}
       <div class="row muted" style="font-size:12px;margin-top:6px">
         <span>${fmt(s.cerradas)}/${fmt(s.lineas)} líneas · quedan ${fmt(s.ubic_pend)} de ${fmt(s.ubic)} ubicaciones</span>
@@ -1535,7 +1563,7 @@ function vistaEquipos(t){
   el.className = "card";
   el.innerHTML = `<h3>Equipos</h3>` + (t.equipos.length ? t.equipos.map(e=>`
     <div style="padding:10px 0;border-bottom:1px solid var(--line)">
-      <div class="row"><b>${esc(e.nombre)}</b><span class="muted" style="font-size:12px">${hace(e.ultimo)}</span></div>
+      <div class="row"><b>${esc(quien(e.nombre, true))}</b><span class="muted" style="font-size:12px">${hace(e.ultimo)}</span></div>
       <div class="row muted" style="font-size:13px"><span>${fmt(e.conteos)} líneas · ${fmt(e.ultima_hora)} en la última hora</span>
         <span>${pct(e.con_recuento, e.conteos)}% con recuento</span></div>
     </div>`).join("") : `<div class="empty">Nadie ha contado todavía.</div>`);
@@ -1589,7 +1617,7 @@ function vistaProductos(){
         const ls = await rpc("app_sup_lineas", {p_sesion: S.sesion.sesion_id, p_supervisor: S.usuario.usuario_id, p_sku: x.sku});
         caja.innerHTML = ls.map(l=>`
           <div class="salida-chip" style="gap:8px"><span>${esc(l.ubicacion)}${l.empresa ? " · " + esc(l.empresa) : ""}<br>
-            <span class="muted">${esc(zonaCorta(l.zona)) || "sin sector"}${l.ultimo_contador ? " · " + esc(l.ultimo_contador) : ""}</span></span>
+            <span class="muted">${esc(zonaCorta(l.zona)) || "sin sector"}${l.ultimo_contador ? " · " + esc(quien(l.ultimo_contador)) : ""}</span></span>
             <span style="text-align:right">${pillEstado(l.estado)}<br>${l.contado === null ? `teórico ${fmt(l.esperado)}`
               : `${fmt(l.esperado)} → ${fmt(l.contado)}${Number(l.diferencia) ? ` <b>${conSigno(l.diferencia)}</b>` : ""}`}</span></div>`).join("");
       }catch(e){ caja.textContent = "Error: " + e.message; }
@@ -1840,11 +1868,66 @@ function vistaYaExentos(){
   return el;
 }
 
+/* -------------------------- NOMBRES DE CONTADORES --------------------------- */
+let _personas = null;        // {lista, contadores} | {error}
+async function cargarPersonas(){
+  try{
+    const [lista, us] = await Promise.all([rpc("app_sup_personas", _supArgs()),
+      rpc("app_sup_usuarios", {p_supervisor: S.usuario.usuario_id}), cargarNombres()]);
+    const num = u=> Number(u.nombre.replace(/\D/g, ""));
+    _personas = {lista: lista.map(x=> x.nombre), contadores: us.filter(u=> u.rol === "contador" && esDeSuBodega(u.nombre, S.sesion)).sort((a, b)=> num(a) - num(b))};
+  }catch(e){ _personas = {error: e.message}; }
+  if(S.pantalla === "nombres"){ const y = window.scrollY; render(); window.scrollTo(0, y); }
+}
+function viewNombres(){
+  const el = document.createElement("div"), p = _personas;
+  el.appendChild(topbar("Nombres de contadores", ()=>{ S.pantalla="menu"; render(); }));
+  const card = document.createElement("div"); card.className = "card"; el.appendChild(card);
+  if(!p){ card.innerHTML = `<div class="empty"><span class="spinner"></span><br>Cargando…</div>`; return el; }
+  if(p.error){ card.innerHTML = `<div class="empty">No se pudo cargar: ${esc(p.error)}</div>`; return el; }
+  const guardar = async (fn, args, ok)=>{
+    try{ await rpc(fn, {..._supArgs(), ...args}); toast(ok); }catch(e){ toast("Error: " + e.message); }
+    await cargarPersonas();
+  };
+  card.innerHTML = `<div class="muted" style="font-size:13px;margin-bottom:4px">Elige quién usa cada usuario en este inventario. Se guarda al elegir.</div>`;
+  const usadoPor = {}; Object.keys(_nombres).forEach(u=> usadoPor[_nombres[u]] = u);
+  p.contadores.forEach(u=>{
+    const act = _nombres[u.nombre] || "", fila = document.createElement("div");
+    fila.className = "row"; fila.style.cssText = "gap:10px;padding:8px 0;border-top:1px solid var(--line)";
+    // un nombre ya usado por otro contador se muestra, pero no se puede repetir
+    fila.innerHTML = `<b style="white-space:nowrap;font-size:14px">${esc(u.nombre)}</b>
+      <select style="flex:1;min-width:0"><option value="">Sin nombre</option>${p.lista.map(n=>{
+        const otro = usadoPor[n] && usadoPor[n] !== u.nombre;
+        return `<option value="${esc(n)}" ${n === act ? "selected" : ""} ${otro ? "disabled" : ""}>${esc(n)}${otro ? ` (${esc(usadoPor[n])})` : ""}</option>`; }).join("")}</select>`;
+    const sel = fila.querySelector("select");
+    sel.onchange = ()=>{ sel.disabled = true; guardar("app_sup_nombrar_usuario", {p_usuario: u.usuario_id, p_persona: sel.value},
+      sel.value ? `${u.nombre} es ${sel.value}.` : `${u.nombre} quedó sin nombre.`); };
+    card.appendChild(fila);
+  });
+  const lis = document.createElement("div"); lis.className = "card"; el.appendChild(lis);
+  lis.innerHTML = `<h3>Listado de nombres (${fmt(p.lista.length)})</h3>
+    <div class="row" style="gap:8px"><input id="np-nombre" placeholder="Nombre y apellido" maxlength="60" style="flex:1;min-width:0"><button id="np-ok" class="secondary">Agregar</button></div>
+    <div id="np-lista" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px"></div>`;
+  const inp = lis.querySelector("#np-nombre"), agregar = ()=>{
+    const n = inp.value.trim(); if(!n) return;
+    guardar("app_sup_editar_persona", {p_nombre: n, p_activa: true}, `${n} agregado al listado.`); };
+  lis.querySelector("#np-ok").onclick = agregar;
+  inp.onkeydown = e=>{ if(e.key === "Enter") agregar(); };
+  p.lista.forEach(n=>{
+    const c = document.createElement("span"); c.className = "pill pill-c"; c.textContent = usadoPor[n] ? n : n + " ✕";
+    if(!usadoPor[n]){ c.style.cursor = "pointer"; c.title = "Quitar del listado";
+      c.onclick = ()=>{ if(confirm(`¿Quitar a ${n} del listado?`)) guardar("app_sup_editar_persona", {p_nombre: n, p_activa: false}, `${n} salió del listado.`); }; }
+    lis.querySelector("#np-lista").appendChild(c);
+  });
+  return el;
+}
+
 /* ------------------------------- ASIGNAR EQUIPOS ------------------------------ */
 let _sectores = null;
 let _usuariosDisp = null;
 async function cargarAsignacion(){
   try{
+    await cargarNombres();
     const [sec, us, tab] = await Promise.all([
       rpc("app_sup_sectores", {p_sesion: S.sesion.sesion_id, p_supervisor: S.usuario.usuario_id}),
       rpc("app_sup_usuarios", {p_supervisor: S.usuario.usuario_id}),
@@ -1870,7 +1953,7 @@ function agregarCierreSector(card, z, asignados, libres){
   const caja = document.createElement("div");
   caja.style.marginTop = "12px";
   caja.innerHTML = `
-    <div class="muted" style="font-size:12px;margin-bottom:4px">Siguiente sector para ${esc(asignados.map(a=> a.nombre).join(", "))}</div>
+    <div class="muted" style="font-size:12px;margin-bottom:4px">Siguiente sector para ${esc(quien(asignados.map(a=> a.nombre).join(", ")))}</div>
     <select><option value="">${conMas ? "Ninguno: ya tiene otro asignado" : "Ninguno por ahora"}</option>${libres.map((o, i)=>
       `<option value="${o.zona_id}" ${!conMas && i === 0 ? "selected" : ""}>${esc(zonaCorta(o.nombre))} · ${fmt(o.sinContar)} por contar</option>`).join("")}</select>
     <button style="width:100%;margin-top:8px"></button>`;
@@ -1920,7 +2003,7 @@ function viewAsignacion(){
     const suyos = _sectores.filter(z=> equipo(z).some(a=> a.usuario_id === u.usuario_id));
     const act = suyos.filter(z=> !z.completo), n = act.reduce((a, z)=> a + z.sinContar, 0);
     return `<div class="row" style="padding:7px 0;border-bottom:1px solid var(--line);font-size:14px">
-      <div style="min-width:0"><b>${esc(u.nombre)}</b>
+      <div style="min-width:0"><b>${esc(quien(u.nombre, true))}</b>
         <div class="muted" style="font-size:12px">${suyos.length ? suyos.map(z=> esc(zonaCorta(z.nombre)) + (z.completo ? " ✓" : "")).join(", ") : "Sin sector"}</div></div>
       ${n ? `<span class="muted" style="font-size:12px;white-space:nowrap">faltan ${fmt(n)}</span>`
           : act.length ? `<span class="pill pill-warn">Con recuentos</span>`
@@ -1973,7 +2056,7 @@ function viewAsignacion(){
         const chip = document.createElement("span");
         chip.className = "pill pill-c";
         chip.style.cursor = "pointer";
-        chip.textContent = a.nombre + " ✕";
+        chip.textContent = quien(a.nombre, true) + " ✕";
         chip.title = "Quitar";
         chip.onclick = async ()=>{
           try{
@@ -1992,7 +2075,7 @@ function viewAsignacion(){
       sel.disabled = true;
       card.querySelector(".btn-agregar").disabled = true;
     } else {
-      sel.innerHTML = disponibles.map(u=>`<option value="${u.usuario_id}">${u.nombre}</option>`).join("");
+      sel.innerHTML = disponibles.map(u=>`<option value="${u.usuario_id}">${esc(quien(u.nombre, true))}</option>`).join("");
     }
     card.querySelector(".btn-agregar").onclick = async ()=>{
       const uid = sel.value;
@@ -2171,7 +2254,7 @@ function viewDetalle(){
         ${l.producto || ""} · ${zonaCorta(l.zona) || "—"} · ${l.ubicacion}
       </div>
       <div class="row" style="margin-top:2px;font-size:12px">
-        <div>${pillAbc(l.clase_abc)}${l.ultimo_contador ? ` <span class="muted">contó: ${l.ultimo_contador}</span>` : ""}</div>
+        <div>${pillAbc(l.clase_abc)}${l.ultimo_contador ? ` <span class="muted">contó: ${esc(quien(l.ultimo_contador))}</span>` : ""}</div>
         <div style="text-align:right">
           <span class="muted">${fmt(l.esperado)} → ${l.contado !== null ? fmt(l.contado) : "—"}</span>
           ${(l.contado !== null && l.diferencia != 0) ? ` <b>${l.diferencia > 0 ? "+" : ""}${fmt(l.diferencia)}</b> (${fmtMoney(l.valor_diferencia)})` : ""}
