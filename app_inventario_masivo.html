@@ -222,7 +222,7 @@ function cargarSesionLocal(){
 function cerrarSesionLocal(){
   try{ localStorage.removeItem(KEY_SESION); }catch(e){}
   S.usuario = null; S.sesion = null; S.ubicActual = S.lineaActual = S.lineasUbicacion = null;
-  _tab = _alertas = _prod = _difs = _detalle = _zonasDetalle = _ubicaciones = _recuentos = _diferidas = _sectores = _personas = null;
+  _tab = _alertas = _prod = _difs = _detalle = _zonasDetalle = _ubicaciones = _recuentos = _diferidas = _sectores = _personas = _prg = null;
   _busquedaProd = {texto: "", resultados: []}; _nombres = {}; _sesiones = null; _filtroUbic = "";
   S.pantalla = "login";
   document.querySelectorAll("[data-capa]").forEach(c=> c.remove());
@@ -246,6 +246,7 @@ function render(){
   else if(S.pantalla === "tolerancias") app.appendChild(viewTolerancias());
   else if(S.pantalla === "detalle") app.appendChild(viewDetalle());
   else if(S.pantalla === "diferencia") app.appendChild(viewDiferencia());
+  else if(S.pantalla === "programa") app.appendChild(viewPrograma());
   else if(S.pantalla === "nombres") app.appendChild(viewNombres());
   else if(S.pantalla === "exentos") app.appendChild(viewExentos());
   else if(S.pantalla === "buscarProducto") app.appendChild(viewBuscarProducto());
@@ -505,6 +506,7 @@ function viewMenu(){
     <button id="m-diferidas" class="secondary" style="width:100%">Diferidas</button>
     ${S.usuario.rol === "supervisor" ? `<button id="m-sup" class="secondary" style="width:100%">Tablero supervisor</button>` : ""}
     ${S.usuario.rol === "supervisor" ? `<button id="m-asignar" class="secondary" style="width:100%">Asignar equipos</button>` : ""}
+    ${S.usuario.rol === "supervisor" ? `<button id="m-programa" class="secondary" style="width:100%">Programa y rangos de sectores</button>` : ""}
     ${S.usuario.rol === "supervisor" ? `<button id="m-nombres" class="secondary" style="width:100%">Nombres de contadores</button>` : ""}
     ${S.usuario.rol === "supervisor" ? `<button id="m-exe" class="secondary" style="width:100%">Productos sin conteo</button>` : ""}
     ${S.usuario.rol === "supervisor" ? `<button id="m-tol" class="secondary" style="width:100%">Tolerancias</button>` : ""}
@@ -520,6 +522,8 @@ function viewMenu(){
   if(sup) sup.onclick = ()=>{ S.pantalla="supervisor"; render(); cargarSupervisor(); };
   const asig = card.querySelector("#m-asignar");
   if(asig) asig.onclick = ()=>{ S.pantalla="asignar"; render(); cargarAsignacion(); };
+  const prg = card.querySelector("#m-programa");
+  if(prg) prg.onclick = ()=>{ S.pantalla="programa"; _prg = null; _prgAbierto = null; _prgTexto = ""; render(); cargarPrograma(); };
   const nom = card.querySelector("#m-nombres");
   if(nom) nom.onclick = ()=>{ S.pantalla="nombres"; _personas = null; render(); cargarPersonas(); };
   const exe = card.querySelector("#m-exe");
@@ -542,6 +546,8 @@ async function cargarUbicaciones(){
   }catch(e){ toast("Error: " + e.message); _ubicaciones = []; }
   if(S.pantalla === "ubicaciones") render();
 }
+// Orden en que el contador ve sus sectores (a igual turno, por ubicacion).
+const turnoSector = z=> z.startsWith("NO CONTAR") ? 4 : /^QA/.test(z) ? 3 : /SROOM|^Entrada/.test(z) ? 2 : z.includes(" + ") ? 1 : 0;
 function zonaCorta(nombre){
   if(!nombre) return "";
   if(nombre.startsWith("NO CONTAR")) return "OUTLET y MERMA";
@@ -630,8 +636,7 @@ function renderListaUbicaciones(){
       card.appendChild(fin);
     }
     // Orden de trabajo: rack primero; despues los grupos de zonas chicas, SROOM y QA.
-    const turno = z=> z.startsWith("NO CONTAR") ? 4 : /^QA/.test(z) ? 3 : /SROOM|^Entrada/.test(z) ? 2 : z.includes(" + ") ? 1 : 0;
-    zonas.filter(z=> falta(z)).sort((a, b)=> turno(a) - turno(b)).concat(listas).forEach(zona=>{
+    zonas.filter(z=> falta(z)).sort((a, b)=> turnoSector(a) - turnoSector(b)).concat(listas).forEach(zona=>{
       const n = falta(zona), abierta = n || filtro || _zonasAbiertas.has(zona);
       const head = document.createElement("div");
       head.className = "row";
@@ -2022,6 +2027,73 @@ function vistaYaExentos(){
     }catch(x){ toast("Error: " + x.message); btn.disabled = false; }
   };
   el.appendChild(btn);
+  return el;
+}
+
+/* ------------------------------ PROGRAMA ------------------------------------ */
+// Que sectores tiene cada equipo, en que orden y que ubicaciones abarcan.
+let _prg = null, _prgAbierto = null, _prgTexto = "";
+async function cargarPrograma(){
+  try{ const [p] = await Promise.all([rpc("app_sup_programa", _supArgs()), cargarNombres()]); _prg = p; }
+  catch(e){ _prg = {error: e.message}; }
+  if(S.pantalla === "programa") render();
+}
+function viewPrograma(){
+  const el = document.createElement("div");
+  el.appendChild(topbar("Programa", ()=>{ S.pantalla="menu"; render(); }));
+  const aviso = html=>{ const c = document.createElement("div"); c.className = "card"; c.innerHTML = `<div class="empty">${html}</div>`; el.appendChild(c); return el; };
+  if(!_prg) return aviso(`<span class="spinner"></span><br>Cargando…`);
+  if(_prg.error) return aviso(`No se pudo cargar: ${esc(_prg.error)}`);
+  const bus = document.createElement("div"); bus.className = "card";
+  bus.innerHTML = `<input id="pg-texto" placeholder="¿De quién es una ubicación? ej: B0412" value="${esc(_prgTexto)}" autocomplete="off">
+    <div class="muted" style="font-size:12px;margin-top:6px">El número es el orden en que cada equipo ve sus sectores. Toca un sector para ver sus ubicaciones.</div>`;
+  el.appendChild(bus);
+  const caja = document.createElement("div"); el.appendChild(caja);
+  const inp = bus.querySelector("#pg-texto");
+  inp.oninput = ()=>{ _prgTexto = inp.value; pintar(); };
+
+  const nombreSector = z=> z.nombre.startsWith("NO CONTAR") ? "OUTLET y MERMA" : z.nombre.replace(/Stock\//g, "");
+  const sector = (z, n, comp)=>{
+    const bt = _prgTexto.trim().toLowerCase(), hit = bt ? z.lista.filter(u=> u[0].toLowerCase().includes(bt)) : [];
+    const id = z.zona_id, abierto = _prgAbierto === id || hit.length > 0;
+    const it = document.createElement("div");
+    it.style.cssText = "padding:11px 0;border-top:1px solid var(--line);cursor:pointer";
+    it.innerHTML = `<div class="row" style="align-items:flex-start;gap:10px">
+        <div style="min-width:0"><b>${n ? n + ". " : ""}${esc(nombreSector(z))}</b>
+          <div style="font-size:14px;overflow-wrap:anywhere">${z.rangos.map(x=> `<span style="white-space:nowrap">${esc(x)}</span>`).join(", ")}</div>
+          <div class="muted" style="font-size:12px;margin-top:2px">${fmt(z.ubicaciones)} ubicación(es) · ${fmt(z.lineas)} líneas · ${fmt(z.unidades)} un.${comp ? `<br>Compartido con ${esc(comp)}` : ""}</div></div>
+        ${z.cerradas >= z.lineas ? `<span class="pill pill-ok">Listo</span>` : `<span class="muted" style="font-size:13px;white-space:nowrap">${pct(z.cerradas, z.lineas)}%</span>`}</div>
+      ${abierto ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:9px">${(hit.length ? hit : z.lista).map(u=>
+        `<span class="pill ${u[2] >= u[1] ? "pill-ok" : "pill-c"}">${esc(u[0].replace("Stock/", ""))} · ${fmt(u[2])}/${fmt(u[1])}</span>`).join("")}</div>` : ""}`;
+    it.onclick = ()=>{ _prgAbierto = _prgAbierto === id ? null : id; pintar(); };
+    return it;
+  };
+  function pintar(){
+    caja.innerHTML = "";
+    const bt = _prgTexto.trim().toLowerCase(), calza = z=> !bt || z.lista.some(u=> u[0].toLowerCase().includes(bt));
+    const orden = l=> [...l].sort((a, b)=> turnoSector(a.nombre) - turnoSector(b.nombre) || a.lugar - b.lugar);
+    const equipos = [...new Set(_prg.flatMap(z=> z.equipo))].sort((a, b)=> Number(a.replace(/\D/g, "")) - Number(b.replace(/\D/g, "")));
+    let hay = false;
+    equipos.forEach(u=>{
+      const suyos = orden(_prg.filter(z=> z.equipo.includes(u))), ver = suyos.filter(calza);
+      if(!ver.length) return; hay = true;
+      const c = document.createElement("div"); c.className = "card";
+      const propias = suyos.reduce((a, z)=> a + z.lineas / z.equipo.length, 0);
+      c.innerHTML = `<div class="row" style="padding-bottom:8px"><b style="font-size:16px">${esc(quien(u, true))}</b><span class="muted" style="font-size:12px;white-space:nowrap">${fmt(Math.round(propias))} líneas</span></div>`;
+      ver.forEach(z=> c.appendChild(sector(z, suyos.indexOf(z) + 1, z.equipo.filter(x=> x !== u).map(x=> quien(x)).join(" y "))));
+      caja.appendChild(c);
+    });
+    const libres = orden(_prg.filter(z=> !z.equipo.length && calza(z)));
+    if(libres.length){
+      hay = true;
+      const c = document.createElement("div"); c.className = "card";
+      c.innerHTML = `<b style="font-size:16px">Sin equipo</b><div style="height:8px"></div>`;
+      libres.forEach(z=> c.appendChild(sector(z, 0, "")));
+      caja.appendChild(c);
+    }
+    if(!hay) caja.innerHTML = `<div class="card"><div class="empty">Ninguna ubicación por contar calza con "${esc(_prgTexto)}".</div></div>`;
+  }
+  pintar();
   return el;
 }
 
