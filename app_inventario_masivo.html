@@ -81,10 +81,10 @@
   }
   .list-item:last-child{border-bottom:none}
   .list-item:active{background:var(--info-bg)}
-  .tabs{display:flex; gap:6px; margin-bottom:12px}
+  .tabs{display:flex; gap:4px; overflow-x:auto; margin-bottom:12px}
   .tab{
-    flex:1; text-align:center; padding:9px 4px; border-radius:10px;
-    background:var(--card); border:1px solid var(--line); font-size:13px; font-weight:600;
+    flex:1 0 auto; text-align:center; padding:10px 2px; border-radius:10px;
+    background:var(--card); border:1px solid var(--line); font-size:12px; font-weight:600;
     color:var(--ink-dim); cursor:pointer;
   }
   .tab.active{background:var(--accent); color:var(--accent-ink); border-color:var(--accent)}
@@ -222,7 +222,7 @@ function cargarSesionLocal(){
 function cerrarSesionLocal(){
   try{ localStorage.removeItem(KEY_SESION); }catch(e){}
   S.usuario = null; S.sesion = null; S.ubicActual = S.lineaActual = S.lineasUbicacion = null;
-  _tab = _alertas = _prod = _detalle = _zonasDetalle = _ubicaciones = _recuentos = _diferidas = _sectores = _personas = null;
+  _tab = _alertas = _prod = _difs = _detalle = _zonasDetalle = _ubicaciones = _recuentos = _diferidas = _sectores = _personas = null;
   _busquedaProd = {texto: "", resultados: []}; _nombres = {}; _sesiones = null; _filtroUbic = "";
   S.pantalla = "login";
   document.querySelectorAll("[data-capa]").forEach(c=> c.remove());
@@ -245,6 +245,7 @@ function render(){
   else if(S.pantalla === "asignar") app.appendChild(viewAsignacion());
   else if(S.pantalla === "tolerancias") app.appendChild(viewTolerancias());
   else if(S.pantalla === "detalle") app.appendChild(viewDetalle());
+  else if(S.pantalla === "diferencia") app.appendChild(viewDiferencia());
   else if(S.pantalla === "nombres") app.appendChild(viewNombres());
   else if(S.pantalla === "exentos") app.appendChild(viewExentos());
   else if(S.pantalla === "buscarProducto") app.appendChild(viewBuscarProducto());
@@ -425,7 +426,7 @@ function viewSesiones(){
       item.onclick = ()=>{
         S.sesion = s;
         // nada de lo cargado del bloque anterior sirve para este
-        _tab = _alertas = _prod = _detalle = _zonasDetalle = _ubicaciones = _recuentos = _diferidas = _sectores = null;
+        _tab = _alertas = _prod = _difs = _detalle = _zonasDetalle = _ubicaciones = _recuentos = _diferidas = _sectores = null;
         _busquedaProd = {texto: "", resultados: []};
         _exe = nuevoExe(); _nombres = {}; _personas = null;
         guardarSesionLocal();
@@ -512,7 +513,7 @@ function viewMenu(){
   `;
   el.appendChild(card);
   card.querySelector("#m-ubic").onclick = ()=>{ S.pantalla="ubicaciones"; render(); cargarUbicaciones(); };
-  card.querySelector("#m-buscarprod").onclick = ()=>{ S.pantalla="buscarProducto"; render(); };
+  card.querySelector("#m-buscarprod").onclick = ()=>{ S._volverBuscar = null; S.pantalla="buscarProducto"; render(); };
   card.querySelector("#m-recuentos").onclick = ()=>{ S.pantalla="recuentos"; render(); cargarRecuentos(); };
   card.querySelector("#m-diferidas").onclick = ()=>{ S.pantalla="diferidas"; render(); cargarDiferidas(); };
   const sup = card.querySelector("#m-sup");
@@ -561,6 +562,12 @@ function partirSkuTexto(texto){
 const EMPRESA_DE_BODEGA = {
   "Bodega Central": "DIB", "DECOSTORE El Salto": "DECOSTORE", "Bodega 56": "DECOEXPRESS",
 };
+// Solo DIB y DECOSTORE comparten bodega fisica. Un inventario de una sola
+// empresa (Decoexpress, Bodega 56) nunca la pregunta ni la muestra.
+function empresasSesion(){
+  const b = S.sesion.bodegas && S.sesion.bodegas.length ? S.sesion.bodegas : [S.sesion.bodega];
+  return [...new Set(b.map(x=> EMPRESA_DE_BODEGA[x]).filter(Boolean))];
+}
 const PREFIJO_DE_EMPRESA = { DIB: "DIB/", DECOSTORE: "COMER/", DECOEXPRESS: "DECO/" };
 const SUB_UBICACION_OPCIONES = ["Stock", "QA", "Salida", "MERMA"];
 
@@ -659,9 +666,7 @@ function renderListaUbicaciones(){
 }
 
 function abrirUbicacionNueva(){
-  const empresas = Array.from(new Set(
-    (S.sesion.bodegas || [S.sesion.bodega]).map(b => EMPRESA_DE_BODEGA[b]).filter(Boolean)
-  ));
+  const empresas = empresasSesion();
   const idemUnico = Date.now();     // la misma clave en cada reintento
   let empresaSel = empresas.length === 1 ? empresas[0] : null;
   let skuSel = null;
@@ -684,7 +689,7 @@ function abrirUbicacionNueva(){
 
       <label>Ubicación</label>
       <div class="row" style="gap:8px;align-items:center">
-        <span class="pill pill-c" id="un-prefijo" style="flex:0 0 auto">${empresaSel ? PREFIJO_DE_EMPRESA[empresaSel] : "elige empresa"}</span>
+        <span class="pill pill-c" id="un-prefijo" style="flex:0 0 auto;${empresas.length > 1 ? "" : "display:none"}">${empresaSel ? PREFIJO_DE_EMPRESA[empresaSel] : "elige empresa"}</span>
         <select id="un-sub" style="flex:1">
           ${SUB_UBICACION_OPCIONES.map(s => `<option value="${s}" ${s === "Stock" ? "selected" : ""}>${s}/</option>`).join("")}
           <option value="">(sin sub-ubicación)</option>
@@ -870,7 +875,7 @@ function viewLineas(){
       item.innerHTML = `
         <div class="row" style="align-items:flex-start">
           <div>
-            <div style="font-weight:600">${l.sku} ${l.empresa && l.empresa !== "UNICA" ? `<span class="pill pill-c">${l.empresa}</span>` : ""}</div>
+            <div style="font-weight:600">${l.sku} ${l.empresa && l.empresa !== "UNICA" && empresasSesion().length > 1 ? `<span class="pill pill-c">${l.empresa}</span>` : ""}</div>
             <div class="muted" style="font-size:12px">${l.producto || ""}</div>
             <div style="margin-top:4px">${pillAbc(l.clase_abc)} ${pillEstado(l.estado)}
               ${l.compartida ? `<span class="pill pill-warn" title="también hay stock de otra empresa en esta posición">compartida</span>` : ""}
@@ -958,7 +963,10 @@ async function buscarPorSku(texto){
 }
 function viewBuscarProducto(){
   const el = document.createElement("div");
-  el.appendChild(topbar("Buscar por producto", ()=>{ S.pantalla="menu"; render(); }));
+  el.appendChild(topbar("Buscar por producto", ()=>{
+    // si se llego desde una diferencia, vuelve a ella con lo corregido
+    if(S._volverBuscar === "diferencia" && _dif){ S._volverBuscar = null; S.pantalla = "diferencia"; render(); cargarDiferencia(); return; }
+    S.pantalla="menu"; render(); }));
 
   const buscador = document.createElement("div");
   buscador.className = "card";
@@ -1006,7 +1014,7 @@ function viewBuscarProducto(){
       item.innerHTML = `
         <div class="row" style="align-items:flex-start">
           <div>
-            <div style="font-weight:600">${l.ubicacion} ${l.empresa && l.empresa !== "UNICA" ? `<span class="pill pill-c">${l.empresa}</span>` : ""}</div>
+            <div style="font-weight:600">${l.ubicacion} ${l.empresa && l.empresa !== "UNICA" && empresasSesion().length > 1 ? `<span class="pill pill-c">${l.empresa}</span>` : ""}</div>
             <div class="muted" style="font-size:12px">${zonaCorta(l.zona) || "sin zona"}</div>
             <div style="margin-top:4px">${pillAbc(l.clase_abc)} ${pillEstado(l.estado)}
               ${l.compartida ? `<span class="pill pill-warn" title="también hay stock de otra empresa en esta posición">compartida</span>` : ""}
@@ -1134,17 +1142,15 @@ function abrirAgregarProducto(){
 }
 
 function continuarAgregarProducto(sku, producto){
-  if(S.sesion.bodegas && S.sesion.bodegas.length > 1){
-    elegirEmpresaAgregarProducto((empresa)=> guardarProductoAgregado(sku, producto, empresa));
-    return;
-  }
-  guardarProductoAgregado(sku, producto, null);
+  const empresas = empresasSesion();
+  if(empresas.length > 1) elegirEmpresaAgregarProducto((empresa)=> guardarProductoAgregado(sku, producto, empresa));
+  else guardarProductoAgregado(sku, producto, empresas[0] || null);
 }
 
 // Selector de empresa por botones (bodega espejo: DIB/DECOSTORE comparten
 // posicion fisica) -- antes era un prompt() de texto libre, donde un typo
-// mandaba una empresa invalida y el conteo quedaba "huerfano". Solo las 3
-// empresas conocidas, nunca texto digitado.
+// mandaba una empresa invalida y el conteo quedaba "huerfano". Solo las
+// empresas de este inventario, nunca texto digitado.
 function elegirEmpresaAgregarProducto(onElegida){
   const overlay = document.createElement("div");
   overlay.dataset.capa = "1";          // "atras" la cierra
@@ -1163,7 +1169,7 @@ function elegirEmpresaAgregarProducto(onElegida){
   overlay.onclick = (e)=>{ if(e.target === overlay) overlay.remove(); };
 
   const opciones = overlay.querySelector("#ae-opciones");
-  ["DIB", "DECOSTORE", "DECOEXPRESS"].forEach(emp=>{
+  empresasSesion().forEach(emp=>{
     const item = document.createElement("div");
     item.className = "list-item";
     item.style.cursor = "pointer";
@@ -1207,7 +1213,7 @@ function viewContar(){
   const card = document.createElement("div");
   card.className = "card";
   card.innerHTML = `
-    <h2>${l.sku} ${l.empresa && l.empresa !== "UNICA" ? `<span class="pill pill-c">${l.empresa}</span>` : ""}</h2>
+    <h2>${l.sku} ${l.empresa && l.empresa !== "UNICA" && empresasSesion().length > 1 ? `<span class="pill pill-c">${l.empresa}</span>` : ""}</h2>
     <div class="muted">${l.producto || ""}</div>
     <div style="margin:10px 0">${pillAbc(l.clase_abc)}</div>
     <div class="row" style="background:var(--info-bg);border-radius:10px;padding:10px 12px">
@@ -1472,10 +1478,7 @@ function cardAlertas(){
       <div class="muted" style="font-size:12px">${esc(x.producto)}</div>
       <div class="muted" style="font-size:12px;margin-top:3px">Contado ${fmt(x.contado)} de ${fmt(x.teorico)} en ${fmt(x.ubicaciones)} ubicación(es)${
         Number(x.ciclico_qty) ? ` · CICLICO ${fmt(x.ciclico_qty)}` : ""} · neta <b>${conSigno(x.neta)}</b></div>`;
-    it.onclick = ()=>{
-      _prodFiltro = {estado: "", busqueda: x.sku, soloDif: false}; _prodAbierto = x.sku;
-      _tabVista = "productos"; _prod = null; cargarProductos(); window.scrollTo(0, 0);
-    };
+    it.onclick = ()=> abrirDiferencia(x.sku, x.producto, x.ciclico_qty);
     caja.appendChild(it);
   });
   if(n > a?.length) caja.insertAdjacentHTML("beforeend", `<div class="muted" style="font-size:12px;padding-top:8px">Se muestran las ${fmt(a.length)} mayores.</div>`);
@@ -1489,6 +1492,7 @@ async function cargarSupervisor(){
   await cargarNombres();
   await cargarAlertas();
   if(_tabVista === "productos") await cargarProductos(true);
+  if(_tabVista === "diferencias") await cargarDiferencias(true);
   refrescarTablero();
 }
 function refrescarTablero(){
@@ -1703,14 +1707,14 @@ function viewSupervisor(){
 
   const tabs = document.createElement("div");
   tabs.className = "tabs";
-  [["resumen","Resumen"],["productos","Productos"],["sectores","Sectores"],["equipos","Equipos"]].forEach(([k, x])=>{
+  [["resumen","Resumen"],["diferencias","Diferencias"],["productos","Productos"],["sectores","Sectores"],["equipos","Equipos"]].forEach(([k, x])=>{
     const b = document.createElement("div");
     b.className = "tab" + (k === _tabVista ? " active" : ""); b.textContent = x;
-    b.onclick = ()=>{ _tabVista = k; if(k === "productos") cargarProductos(); else render(); };
+    b.onclick = ()=>{ _tabVista = k; if(k === "productos") cargarProductos(); else if(k === "diferencias") cargarDiferencias(); else render(); };
     tabs.appendChild(b);
   });
   el.appendChild(tabs);
-  el.appendChild(_tabVista === "productos" ? vistaProductos() : _tabVista === "sectores" ? vistaSectores(_tab)
+  el.appendChild(_tabVista === "diferencias" ? vistaDiferencias() : _tabVista === "productos" ? vistaProductos() : _tabVista === "sectores" ? vistaSectores(_tab)
     : _tabVista === "equipos" ? vistaEquipos(_tab) : vistaResumen(_tab));
 
   if(_tabVista !== "resumen") return el;
@@ -1733,6 +1737,111 @@ function viewSupervisor(){
     }catch(e){ toast("Error: " + e.message); }
   };
   el.appendChild(btnCerrar);
+  return el;
+}
+
+/* ------------------------ DIFERENCIAS POR PRODUCTO --------------------------- */
+let _difs = null, _difPedido = 0;
+let _difFiltro = {orden: "valor", texto: "", completos: false};
+let _dif = null;       // producto abierto: {sku, producto, ciclico, lineas, error, y}
+async function cargarDiferencias(silencioso){
+  const n = ++_difPedido, f = _difFiltro;
+  if(!silencioso){ _difs = null; render(); }
+  try{
+    const res = await rpc("app_sup_diferencias", {..._supArgs(), p_orden: f.orden, p_texto: f.texto || null, p_completos: f.completos});
+    if(n === _difPedido) _difs = res;
+  }catch(e){ if(n === _difPedido && !Array.isArray(_difs)) _difs = {error: e.message}; }
+  if(!silencioso) refrescarTablero();
+}
+const difTxt = n=> Number(n) ? `<b style="color:var(${Number(n) > 0 ? "--ok" : "--bad"})">${conSigno(n)}</b>` : `<span class="muted">0</span>`;
+function vistaDiferencias(){
+  const el = document.createElement("div"), f = _difFiltro;
+  const filtros = document.createElement("div"); filtros.className = "card";
+  filtros.innerHTML = `
+    <input id="df-texto" placeholder="Buscar SKU o producto…" value="${esc(f.texto)}">
+    <select id="df-orden" style="margin-top:8px">${[["valor", "Mayor diferencia en $"], ["unidades", "Mayor diferencia en unidades"],
+      ["cruce", "Sobra en un lugar y falta en otro"]].map(([k, x])=> `<option value="${k}" ${k === f.orden ? "selected" : ""}>${x}</option>`).join("")}</select>
+    <label style="display:flex;align-items:center;gap:8px;font-size:14px">
+      <input id="df-comp" type="checkbox" style="width:auto" ${f.completos ? "checked" : ""}> Solo los contados en todas sus ubicaciones</label>`;
+  el.appendChild(filtros);
+  const q = s=> filtros.querySelector(s);
+  const aplicar = ()=>{ _difFiltro = {texto: q("#df-texto").value.trim(), orden: q("#df-orden").value, completos: q("#df-comp").checked}; q("#df-texto").blur(); cargarDiferencias(); };
+  q("#df-texto").onkeydown = e=>{ if(e.key === "Enter") aplicar(); };
+  q("#df-orden").onchange = aplicar; q("#df-comp").onchange = aplicar;
+
+  const card = document.createElement("div"); card.className = "card"; el.appendChild(card);
+  if(!_difs){ card.innerHTML = `<div class="empty"><span class="spinner"></span><br>Cargando…</div>`; return el; }
+  if(_difs.error){ card.innerHTML = `<div class="empty">No se pudo cargar: ${esc(_difs.error)}</div>`; return el; }
+  if(!_difs.length){ card.innerHTML = `<div class="empty">Sin diferencias con esos filtros.</div>`; return el; }
+  const total = _difs[0].total_filas;
+  card.innerHTML = `<div class="muted" style="font-size:12px">${fmt(total)} producto(s) con diferencia${total > _difs.length ? ` (se muestran ${fmt(_difs.length)})` : ""}. Toca uno para ver sus ubicaciones.</div>`;
+  _difs.forEach(x=>{
+    const it = document.createElement("div");
+    it.dataset.sku = x.sku; it.style.cssText = "padding:11px 0;border-bottom:1px solid var(--line);cursor:pointer";
+    it.innerHTML = `
+      <div class="row"><b>${esc(x.sku)}</b><span style="white-space:nowrap">${difTxt(x.diferencia)} un. · <b>${fmtMoney(x.valor)}</b></span></div>
+      <div class="muted" style="font-size:12px">${esc(x.producto)}</div>
+      <div class="row muted" style="font-size:12px;margin-top:3px">
+        <span>Contado ${fmt(x.contado)} de ${fmt(x.teorico)}${Number(x.sobran) && Number(x.faltan) ? ` · sobran ${fmt(x.sobran)}, faltan ${fmt(x.faltan)}` : ""}</span>
+        <span style="white-space:nowrap">${x.contadas < x.ubicaciones ? `<span style="color:var(--warn)">${fmt(x.contadas)}/${fmt(x.ubicaciones)} ubic.</span>` : `${fmt(x.ubicaciones)} ubic. ✓`} ›</span></div>`;
+    it.onclick = ()=> abrirDiferencia(x.sku, x.producto, x.ciclico_qty);
+    card.appendChild(it);
+  });
+  return el;
+}
+async function abrirDiferencia(sku, producto, ciclico){
+  _dif = {sku, producto, ciclico: Number(ciclico) || 0, lineas: null, y: window.scrollY};
+  S.pantalla = "diferencia"; render(); window.scrollTo(0, 0);
+  await cargarDiferencia();
+}
+async function cargarDiferencia(){
+  const d = _dif;
+  try{ d.lineas = await rpc("app_sup_lineas", {..._supArgs(), p_sku: d.sku}); d.error = null; }catch(e){ d.error = e.message; }
+  if(S.pantalla === "diferencia" && _dif === d) render();
+}
+function viewDiferencia(){
+  const el = document.createElement("div"), d = _dif;
+  el.appendChild(topbar(esc(d.sku), ()=>{ const y = d.y; S.pantalla = "supervisor"; render(); window.scrollTo(0, y); cargarSupervisor(); }));
+  const cab = document.createElement("div"); cab.className = "card"; el.appendChild(cab);
+  cab.innerHTML = `<div class="muted" style="font-size:13px">${esc(d.producto)}</div>`;
+  if(!d.lineas){
+    cab.innerHTML += d.error ? `<div class="empty">No se pudo cargar: ${esc(d.error)}</div>` : `<div class="empty"><span class="spinner"></span><br>Cargando…</div>`;
+    return el;
+  }
+  const cont = d.lineas.filter(l=> l.contado !== null && l.estado !== "no_requiere"), aparte = l=> String(l.zona || "").startsWith("NO CONTAR"), pend = d.lineas.filter(l=> l.contado === null && !aparte(l)), om = d.lineas.filter(l=> l.contado === null && aparte(l)), ex = d.lineas.filter(l=> l.estado === "no_requiere");
+  const s = (a, k)=> a.reduce((x, l)=> x + Number(l[k] || 0), 0), dif = s(cont, "diferencia");
+  cab.innerHTML += `
+    <div class="tiles" style="margin-top:10px">
+      <div class="tile"><b>${fmt(s(cont, "esperado"))}</b><span>Teórico de lo contado</span></div>
+      <div class="tile"><b>${fmt(s(cont, "contado"))}</b><span>Contado</span></div>
+      <div class="tile"><b>${difTxt(dif)}</b><span>Diferencia en unidades</span></div>
+      <div class="tile"><b>${fmtMoney(s(cont, "valor_diferencia"))}</b><span>Diferencia en $</span></div>
+    </div>
+    ${d.ciclico ? `<div class="muted" style="font-size:13px;margin-top:10px">En CICLICO hay ${fmt(d.ciclico)}: la diferencia neta es <b>${conSigno(dif - d.ciclico)}</b> un.</div>` : ""}
+    ${pend.length ? `<div style="font-size:13px;margin-top:10px;color:var(--warn)">Faltan ${fmt(pend.length)} ubicación(es) por contar, con ${fmt(s(pend, "esperado"))} un.: la diferencia puede cambiar.</div>` : ""}`;
+  const tabla = (titulo, filas, contadas)=>{
+    if(!filas.length) return;
+    const c = document.createElement("div"); c.className = "card";
+    const celda = "text-align:right;padding:9px 0 9px 6px;vertical-align:top;white-space:nowrap";
+    const vs = empresasSesion().length > 1;
+    c.innerHTML = `<h3>${titulo} (${fmt(filas.length)})</h3><table style="width:100%;border-collapse:collapse;font-size:14px">
+      <tr class="muted" style="font-size:12px"><th style="text-align:left;font-weight:600">Ubicación</th><th style="${celda};font-weight:600">Teórico</th>${contadas
+        ? `<th style="${celda};font-weight:600">Contado</th><th style="${celda};font-weight:600">Dif.</th>` : ""}</tr>
+      ${filas.map(l=> `<tr style="border-top:1px solid var(--line)"><td style="padding:9px 0;vertical-align:top;overflow-wrap:anywhere"><b>${esc(l.ubicacion)}</b>${vs ? ` <span class="muted" style="font-size:12px">${esc(l.empresa)}</span>` : ""}
+          <div class="muted" style="font-size:12px">${[l.ultimo_contador ? esc(quien(l.ultimo_contador)) : contadas ? "" : esc(zonaCorta(l.zona)) || "sin sector", contadas && l.contado_en ? fmtFecha(l.contado_en) : ""].filter(Boolean).join(" · ")}</div>
+          ${["verificacion", "verif3", "arbitraje", "diferida"].includes(l.estado) ? `<div style="margin-top:3px">${pillEstado(l.estado)}</div>` : ""}
+          ${contadas && Number(l.mov_posterior) ? `<div class="muted" style="font-size:12px">después de contar: ${conSigno(l.mov_posterior)} en Odoo</div>` : ""}</td>
+        <td style="${celda}">${fmt(l.esperado)}</td>${contadas ? `<td style="${celda}"><b>${fmt(l.contado)}</b></td>
+        <td style="${celda}">${difTxt(l.diferencia)}${Number(l.valor_diferencia) ? `<div class="muted" style="font-size:12px">${fmtMoney(l.valor_diferencia)}</div>` : ""}</td>` : ""}</tr>`).join("")}</table>`;
+    el.appendChild(c);
+  };
+  tabla("Contadas", cont, true);
+  tabla("Sin contar", pend, false);
+  tabla("OUTLET y MERMA, por definir", om, false);
+  tabla("No requieren conteo", ex, false);
+  const b = document.createElement("button"); b.className = "secondary"; b.style.width = "100%"; b.textContent = "Corregir un conteo de este producto";
+  b.onclick = ()=>{ _busquedaProd = {texto: d.sku, resultados: []}; S._volverBuscar = "diferencia"; S.pantalla = "buscarProducto"; render(); buscarPorSku(d.sku); };
+  el.appendChild(b);
   return el;
 }
 
@@ -2295,7 +2404,7 @@ function viewDetalle(){
     fila.style.cssText = "padding:8px 0;border-bottom:1px solid var(--borde,#eee)";
     fila.innerHTML = `
       <div class="row" style="align-items:baseline">
-        <div style="font-weight:600;font-size:14px">${l.sku}${l.empresa && l.empresa !== "UNICA" ? ` <span class="pill pill-c">${l.empresa}</span>` : ""}</div>
+        <div style="font-weight:600;font-size:14px">${l.sku}${l.empresa && l.empresa !== "UNICA" && empresasSesion().length > 1 ? ` <span class="pill pill-c">${l.empresa}</span>` : ""}</div>
         ${pillEstado(l.estado)}
       </div>
       <div class="muted" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
