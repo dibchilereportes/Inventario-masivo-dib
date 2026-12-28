@@ -543,7 +543,7 @@ function viewMenu(){
   return el;
 }
 
-const VERSION = "56 (28-12)";      // para saber que app tiene cada celular
+const VERSION = "57 (28-12)";      // para saber que app tiene cada celular
 /* ---------------------------- UBICACIONES --------------------------------- */
 let _ubicaciones = null;
 let _zonasAbiertas = new Set();   // sectores terminados que el contador desplegó
@@ -865,13 +865,42 @@ function pillEstado(e){
   const [txt, cls] = map[e] || [e, "muted"];
   return cls === "muted" ? `<span class="muted">${txt}</span>` : `<span class="pill ${cls}">${txt}</span>`;
 }
+// Buscador sobre una lista ya dibujada: por codigo o descripcion, en cualquier
+// orden y sin tildes. Oculta filas en vez de redibujar, para no perder el foco.
+function buscadorLista(filas, valor, alCambiar){
+  const c = document.createElement("div"); c.className = "card"; c.style.padding = "10px 12px";
+  c.innerHTML = `<div style="position:relative"><input data-buscar placeholder="Buscar código o descripción…" autocomplete="off" autocapitalize="off" style="padding-right:44px">
+    <button class="ghost" title="Borrar" style="position:absolute;right:2px;top:2px;bottom:2px;padding:0 12px">✕</button></div><div class="muted" style="font-size:12px"></div>`;
+  const inp = c.querySelector("input"), x = c.querySelector("button"), res = c.lastElementChild, junto = s=> s.replace(/[^a-z0-9]/g, "");
+  const datos = filas.map(f=>{ const s = sinTilde(f.texto); return {...f, s, j: junto(sinTilde(f.sku))}; });
+  const aplicar = ()=>{
+    const q = sinTilde(inp.value).trim(), pal = q.split(/\s+/).filter(Boolean), qj = junto(q);
+    let n = 0;
+    datos.forEach(d=>{ d.ve = !pal.length || pal.every(w=> d.s.includes(w)) || (qj.length > 2 && d.j.includes(qj)); d.el.style.display = d.ve ? "" : "none"; if(d.ve) n++; });
+    x.style.display = q ? "" : "none";
+    res.style.marginTop = q ? "6px" : "0";
+    res.textContent = !q ? "" : n ? `${fmt(n)} de ${fmt(datos.length)} productos` : "Ningún producto calza. Prueba con parte del código o del nombre.";
+    alCambiar(inp.value, datos);
+  };
+  inp.value = valor || ""; inp.oninput = aplicar;
+  x.onclick = ()=>{ inp.value = ""; aplicar(); inp.focus(); };
+  inp.onkeydown = e=>{      // lector de codigos o Enter: si queda uno solo, lo abre
+    if(e.key !== "Enter") return;
+    const v = datos.filter(d=> d.ve); inp.blur();
+    if(inp.value.trim() && v.length === 1 && v[0].el.onclick) v[0].el.click();
+  };
+  aplicar();
+  return c;
+}
+let _filtroLin = {ubic: null, texto: ""};
 function viewLineas(){
   const el = document.createElement("div");
   el.appendChild(topbar(S.ubicActual.ubicacion, ()=>{
     S.pantalla="ubicaciones"; render(); cargarUbicaciones();
   }));
-  const card = document.createElement("div");
+  const card = document.createElement("div"), filas = [];
   card.className = "card";
+  if(_filtroLin.ubic !== S.ubicActual.ubicacion) _filtroLin = {ubic: S.ubicActual.ubicacion, texto: ""};
   if(S.lineasUbicacion === null){
     card.innerHTML = `<div class="empty"><span class="spinner"></span><br>Cargando…</div>`;
   } else if(!S.lineasUbicacion.length){
@@ -943,8 +972,10 @@ function viewLineas(){
         item.appendChild(acciones);
       }
       card.appendChild(item);
+      filas.push({el: item, sku: l.sku, texto: `${l.sku} ${l.producto || ""}`});
     });
   }
+  if(filas.length > 5) el.appendChild(buscadorLista(filas, _filtroLin.texto, x=>{ _filtroLin.texto = x; }));
   el.appendChild(card);
 
   const btnAgregar = document.createElement("button");
@@ -1217,6 +1248,7 @@ function volverDeConteo(recargar){
   if(S.pantalla === "sector" && _sec) window.scrollTo(0, _sec.pos || 0);
   if(S.pantalla === "compartidos") window.scrollTo(0, _compPos);
   if(!recargar) return;
+  _filtroLin.texto = "";      // ya se registro: la busqueda parte limpia para el siguiente
   if(S.pantalla === "lineas") cargarLineas(S.ubicActual.ubicacion);
   else if(S.pantalla === "buscarProducto") buscarPorSku(_busquedaProd.texto);
   else if(S.pantalla === "recuentos") cargarRecuentos();
@@ -1876,6 +1908,8 @@ async function cargarSector(){
     }
     d.lineas = await rpc("app_sup_lineas", {..._supArgs(), p_zona: d.id, p_limite: 1000}); d.error = null;
   }catch(e){ d.error = e.message; }
+  const act = document.activeElement;
+  if(act && act.dataset.buscar !== undefined && act.value) return;      // esta buscando: no lo interrumpas
   if(S.pantalla === "sector" && _sec === d){ const y = window.scrollY; render(); window.scrollTo(0, y); }
 }
 setInterval(()=>{ if(S.pantalla === "sector" && !document.hidden) cargarSector(); }, 30000);
@@ -1928,12 +1962,13 @@ function viewSector(){
   lista.sort((a, b)=> pos(a.ubicacion) - pos(b.ubicacion) || cmp(a.ubicacion, b.ubicacion) || cmp(a.sku, b.sku) || cmp(a.empresa, b.empresa));
   const card = document.createElement("div"); card.className = "card"; el.appendChild(card);
   card.innerHTML = `<div class="muted" style="font-size:13px">${vista === "rec" ? "Toca un producto para recontarlo. Como supervisor ves el teórico y lo contado antes; tu cantidad queda como definitiva." : "Toca un producto para contarlo."}</div>`;
-  let ult = null; const vs = empresasSesion().length > 1, vistos = new Set();
+  let ult = null, cabU = null; const vs = empresasSesion().length > 1, vistos = new Set(), filas = [], cabs = new Map();
   lista.forEach(l=>{
     if(vista === "rec"){ if(vistos.has(clave(l))) return; vistos.add(clave(l)); }      // se recuenta una vez para las dos empresas
     if(l.ubicacion !== ult){
       ult = l.ubicacion;
       card.insertAdjacentHTML("beforeend", `<div class="row" style="font-weight:700;padding:14px 0 4px"><span>${esc(l.ubicacion)}</span><span class="muted" style="font-size:12px;font-weight:400">${fmt(lista.filter(x=> x.ubicacion === ult).length)}</span></div>`);
+      cabU = card.lastElementChild; cabs.set(cabU, []);
     }
     const it = document.createElement("div"); it.className = "list-item"; it.dataset.linea = l.linea_id;
     const quienC = l.ultimo_contador ? `Contó ${esc(quien(l.ultimo_contador))}` : "";
@@ -1948,7 +1983,11 @@ function viewSector(){
         try{ await rpc("app_arbitrar", {p_linea: l.linea_id, p_supervisor: S.usuario.usuario_id, p_cantidad: parseFloat(v)}); toast("Resuelta."); }catch(e){ toast("Error: " + e.message); }
         cargarSector(); } : ()=> contarDeSector(l);
     card.appendChild(it);
+    const f = {el: it, sku: l.sku, texto: `${l.sku} ${l.producto || ""} ${l.ubicacion}`}; filas.push(f); cabs.get(cabU).push(it);
   });
+  if(filas.length > 5) el.insertBefore(buscadorLista(filas, d.texto, x=>{
+    d.texto = x; cabs.forEach((its, h)=>{ h.style.display = its.some(i=> i.style.display !== "none") ? "" : "none"; });
+  }), card);
   return el;
 }
 
