@@ -222,7 +222,7 @@ function cargarSesionLocal(){
 function cerrarSesionLocal(){
   try{ localStorage.removeItem(KEY_SESION); }catch(e){}
   S.usuario = null; S.sesion = null; S.ubicActual = S.lineaActual = S.lineasUbicacion = null;
-  _tab = _alertas = _prod = _difs = _detalle = _zonasDetalle = _ubicaciones = _recuentos = _diferidas = _sectores = _personas = _prg = null;
+  _tab = _alertas = _prod = _difs = _detalle = _zonasDetalle = _ubicaciones = _recuentos = _diferidas = _sectores = _personas = _prg = _av = null; _avEdita = null;
   _busquedaProd = {texto: "", resultados: []}; _nombres = {}; _sesiones = null; _filtroUbic = "";
   S.pantalla = "login";
   document.querySelectorAll("[data-capa]").forEach(c=> c.remove());
@@ -505,6 +505,7 @@ function viewMenu(){
     <button id="m-recuentos" class="secondary" style="width:100%">Recuentos pendientes</button>
     <button id="m-diferidas" class="secondary" style="width:100%">Diferidas</button>
     ${S.usuario.rol === "supervisor" ? `<button id="m-sup" class="secondary" style="width:100%">Tablero supervisor</button>` : ""}
+    ${S.usuario.rol === "supervisor" ? `<button id="m-avance" class="secondary" style="width:100%">Avance general y reporte</button>` : ""}
     ${S.usuario.rol === "supervisor" ? `<button id="m-asignar" class="secondary" style="width:100%">Asignar equipos</button>` : ""}
     ${S.usuario.rol === "supervisor" ? `<button id="m-programa" class="secondary" style="width:100%">Programa y rangos de sectores</button>` : ""}
     ${S.usuario.rol === "supervisor" ? `<button id="m-nombres" class="secondary" style="width:100%">Nombres de contadores</button>` : ""}
@@ -519,7 +520,9 @@ function viewMenu(){
   card.querySelector("#m-recuentos").onclick = ()=>{ S.pantalla="recuentos"; render(); cargarRecuentos(); };
   card.querySelector("#m-diferidas").onclick = ()=>{ S.pantalla="diferidas"; render(); cargarDiferidas(); };
   const sup = card.querySelector("#m-sup");
-  if(sup) sup.onclick = ()=>{ S.pantalla="supervisor"; render(); cargarSupervisor(); };
+  if(sup) sup.onclick = ()=>{ S.pantalla="supervisor"; if(_tabVista === "avance") _tabVista = "resumen"; render(); cargarSupervisor(); };
+  const avg = card.querySelector("#m-avance");
+  if(avg) avg.onclick = ()=>{ S.pantalla="supervisor"; _tabVista = "avance"; render(); cargarSupervisor(); };
   const asig = card.querySelector("#m-asignar");
   if(asig) asig.onclick = ()=>{ S.pantalla="asignar"; render(); cargarAsignacion(); };
   const prg = card.querySelector("#m-programa");
@@ -1495,6 +1498,7 @@ async function cargarSupervisor(){
     _tabError = null; _tabHora = new Date();
   }catch(e){ _tabError = e.message; }
   await cargarNombres();
+  if(_tabVista === "avance") await cargarAvance();
   await cargarAlertas();
   if(_tabVista === "productos") await cargarProductos(true);
   if(_tabVista === "diferencias") await cargarDiferencias(true);
@@ -1712,14 +1716,14 @@ function viewSupervisor(){
 
   const tabs = document.createElement("div");
   tabs.className = "tabs";
-  [["resumen","Resumen"],["diferencias","Diferencias"],["productos","Productos"],["sectores","Sectores"],["equipos","Equipos"]].forEach(([k, x])=>{
+  [["avance","Avance"],["resumen","Resumen"],["diferencias","Diferencias"],["productos","Productos"],["sectores","Sectores"],["equipos","Equipos"]].forEach(([k, x])=>{
     const b = document.createElement("div");
     b.className = "tab" + (k === _tabVista ? " active" : ""); b.textContent = x;
-    b.onclick = ()=>{ _tabVista = k; if(k === "productos") cargarProductos(); else if(k === "diferencias") cargarDiferencias(); else render(); };
+    b.onclick = ()=>{ _tabVista = k; if(k === "productos") cargarProductos(); else if(k === "diferencias") cargarDiferencias(); else { render(); if(k === "avance") cargarAvance().then(refrescarTablero); } };
     tabs.appendChild(b);
   });
   el.appendChild(tabs);
-  el.appendChild(_tabVista === "diferencias" ? vistaDiferencias() : _tabVista === "productos" ? vistaProductos() : _tabVista === "sectores" ? vistaSectores(_tab)
+  el.appendChild(_tabVista === "avance" ? vistaAvance() : _tabVista === "diferencias" ? vistaDiferencias() : _tabVista === "productos" ? vistaProductos() : _tabVista === "sectores" ? vistaSectores(_tab)
     : _tabVista === "equipos" ? vistaEquipos(_tab) : vistaResumen(_tab));
 
   if(_tabVista !== "resumen") return el;
@@ -1743,6 +1747,204 @@ function viewSupervisor(){
   };
   el.appendChild(btnCerrar);
   return el;
+}
+
+/* --------------------------- AVANCE CONTRA EL PLAN --------------------------- */
+let _av = null, _avEdita = null;
+async function cargarAvance(){
+  try{ _av = await rpc("app_sup_avance", _supArgs()); }
+  catch(e){ _av = {error: e.message}; }
+}
+const DIAS_SEM = ["domingo","lunes","martes","miércoles","jueves","viernes","sábado"];
+const fechaLocal = x=>{ const [a, m, d] = x.slice(0, 10).split("-").map(Number); return new Date(a, m - 1, d); };
+const diaTxt = x=> `${DIAS_SEM[fechaLocal(x).getDay()]} ${x.slice(8, 10)}-${x.slice(5, 7)}`;
+const num1 = x=> Number(x).toLocaleString("es-CL", {maximumFractionDigits: 1});
+// Mismos cortes que la hoja "Control por jornada" del programa.
+function estadoPlan(real, esperado){
+  if(!esperado) return ["Aún no parte", "pill-c", "--ink-dim"];
+  return real >= esperado ? ["Al día", "pill-ok", "--ok"] : real >= esperado * 0.8 ? ["Atraso leve", "pill-warn", "--warn"] : ["Atrasado", "pill-bad", "--bad"];
+}
+// Barra de avance con una marca donde deberia ir
+function barraPlan(real, total, esperado){
+  const x = v=> total ? Math.min(100, 100 * v / total) : 0;
+  return `<div style="position:relative;padding:3px 0"><div class="barra" style="background:var(--line)"><i style="width:${x(real)}%;background:var(--accent)"></i></div>
+    ${esperado ? `<div title="Esperado: ${fmt(esperado)}" style="position:absolute;top:0;bottom:0;left:calc(${x(esperado)}% - 1px);width:3px;border-radius:2px;background:var(--ink)"></div>` : ""}</div>`;
+}
+const difPlan = (r, e)=> r >= e ? `${fmt(r - e)} sobre lo esperado` : `${fmt(e - r)} bajo lo esperado`;
+function terminoTxt(a){
+  if(a.contadas >= a.meta) return "Todo contado";
+  if(a.termino) return `${diaTxt(a.termino)} a las ${a.termino.slice(11, 16)}`;
+  if(a.faltarian != null) return `No alcanza: faltarían ${fmt(a.faltarian)} líneas`;
+  return "Aún sin ritmo para estimar";
+}
+function vistaAvance(){
+  const el = document.createElement("div"), a = _av;
+  const tarjeta = h=>{ const c = document.createElement("div"); c.className = "card"; c.innerHTML = h; el.appendChild(c); return c; };
+  if(!a){ tarjeta(`<div class="empty"><span class="spinner"></span><br>Cargando…</div>`); return el; }
+  if(a.error){ tarjeta(`<div class="empty">No se pudo cargar el avance: ${esc(a.error)}</div>`); return el; }
+  if(_avEdita || !a.plan){ el.appendChild(editarPlan(a)); if(!a.plan) return el; }
+  const [txt, cls, col] = estadoPlan(a.contadas, a.esperado), p = a.plan;
+  tarjeta(`<div class="row"><h3 style="margin:0">Avance general</h3><span class="pill ${cls}">${txt}</span></div>
+    <div style="font-size:34px;font-weight:700;line-height:1.1;margin-top:8px">${pct(a.contadas, a.meta)}%</div>
+    <div class="muted" style="margin-bottom:10px">${fmt(a.contadas)} de ${fmt(a.meta)} líneas contadas</div>
+    ${barraPlan(a.contadas, a.meta, a.esperado)}
+    <div style="margin-top:10px;font-size:14px">A esta hora se esperaban <b>${fmt(a.esperado)}</b> (${pct(a.esperado, a.meta)}%).${a.esperado ? ` Vas <b style="color:var(${col})">${difPlan(a.contadas, a.esperado)}</b>.` : ""}</div>
+    ${a.recuento ? `<div class="muted" style="font-size:13px;margin-top:6px">${fmt(a.recuento)} contada(s) esperan recuento.</div>` : ""}
+    ${a.sin_equipo ? `<div style="font-size:13px;margin-top:6px;color:var(--warn)">${fmt(a.sin_equipo)} línea(s) por contar no tienen equipo asignado.</div>` : ""}
+    ${a.por_definir ? `<div class="muted" style="font-size:13px;margin-top:6px">No incluye ${fmt(a.por_definir)} líneas de OUTLET y MERMA, por definir.</div>` : ""}`);
+  const falta = a.contadas < a.meta;
+  tarjeta(`<h3>Velocidad</h3><div class="tiles">
+      <div class="tile"><b>${a.ritmo_hora ? num1(a.ritmo_hora) : "—"}</b><span>Líneas por hora, ${a.ritmo_base === "hoy" ? "promedio de hoy" : a.ritmo_base ? "días anteriores" : "aún sin datos"}</span></div>
+      <div class="tile"><b>${!falta ? "—" : a.ritmo_necesario ? num1(a.ritmo_necesario) : "Sin tiempo"}</b><span>Líneas por hora necesarias desde ahora</span></div>
+      <div class="tile"><b>${fmt(a.ultima_hora)}</b><span>Líneas en la última hora</span></div>
+      <div class="tile"><b>${num1(a.ritmo_plan)}</b><span>Líneas por hora del plan</span></div></div>
+    <div style="margin-top:12px;font-size:14px">Término a este ritmo: <b>${terminoTxt(a)}</b></div>`);
+  tarjeta(`<h3>Por día</h3>` + a.dias.map(d=>{
+    const hoy = d.fecha === a.ahora.slice(0, 10), fut = d.fecha > a.ahora.slice(0, 10);
+    return `<div style="padding:10px 0;border-top:1px solid var(--line)"><div class="row"><b>${esc(diaTxt(d.fecha))}${hoy ? " (hoy)" : ""}</b>
+      <span>${fut ? `meta ${fmt(d.meta)}` : d.en_plan ? `<b>${fmt(d.contadas)}</b> de ${fmt(d.meta)}` : `<b>${fmt(d.contadas)}</b> fuera del plan`}</span></div>
+      ${d.en_plan && !fut ? barraPlan(d.contadas, d.meta, 0) : ""}
+      <div class="muted" style="font-size:12px">Acumulado: ${fut ? "" : `${fmt(d.acum)} · `}meta ${fmt(d.meta_acum)}</div></div>`; }).join(""));
+  const eq = [...a.equipos].sort((x, y)=> (x.contadas - x.esperado) - (y.contadas - y.esperado));
+  tarjeta(`<h3>Por equipo, del más atrasado al más adelantado</h3>` + (eq.map(e=>{
+    const [tx, cl] = e.contadas >= e.total ? ["Terminó", "pill-ok"] : estadoPlan(e.contadas, e.esperado);
+    return `<div style="padding:11px 0;border-top:1px solid var(--line)"><div class="row"><b>${esc(quien(e.nombre, true))}</b><span class="pill ${cl}">${tx}</span></div>
+      <div class="muted" style="font-size:12px;margin-top:2px">${fmt(e.contadas)} de ${fmt(e.total)} líneas (${pct(e.contadas, e.total)}%)${a.esperado ? ` · ${difPlan(e.contadas, e.esperado)}` : ""}</div>
+      ${barraPlan(e.contadas, e.total, e.esperado)}
+      <div class="muted" style="font-size:12px">Hoy ${fmt(e.hoy)} · última hora ${fmt(e.ultima_hora)} · ${fmt(e.unidades)} un.</div></div>`; }).join("") || `<div class="empty">Nadie tiene sectores asignados.</div>`)
+    + `<div class="muted" style="font-size:12px;padding-top:8px">La marca negra es lo esperado a esta hora. Se mide contra las líneas que le tocan a cada equipo; los sectores compartidos se reparten en partes iguales.</div>`);
+  const b = document.createElement("button"); b.style.width = "100%"; b.id = "av-excel"; b.textContent = "Descargar Excel de avance";
+  b.onclick = async ()=>{ b.disabled = true; try{ await excelAvance(); }catch(e){ toast("No se pudo generar el Excel: " + e.message); } b.disabled = false; };
+  el.appendChild(b);
+  if(!_avEdita){
+    const c = tarjeta(`<div class="muted" style="font-size:13px">Plan: ${p.dias.map(diaTxt).map(esc).join(", ")}, de ${p.desde} a ${p.hasta}${p.pausa_min ? `, con ${fmt(p.pausa_min)} min de pausa a las ${p.pausa_desde}` : ""}.</div>
+      <button class="secondary" id="av-plan" style="width:100%;margin-top:10px">Cambiar días u horario</button>`);
+    c.style.marginTop = "12px";
+    c.querySelector("#av-plan").onclick = ()=>{ _avEdita = true; window.scrollTo(0, 0); render(); };
+  }
+  return el;
+}
+let _avPlan = null;      // lo que se esta editando: la pantalla se refresca sola y no debe perderse
+function editarPlan(a){
+  const p = _avPlan || (_avPlan = {...(a.plan || {dias: [a.ahora.slice(0, 10)], desde: "08:30", hasta: "18:00", pausa_desde: "13:00", pausa_min: 60})});
+  const c = document.createElement("div"); c.className = "card";
+  c.innerHTML = `<h3>Plan de conteo</h3><div class="muted" style="font-size:13px">Con esto se calcula cuánto se debería llevar a cada hora.</div>
+    <label>Primer día</label><input type="date" id="pl-a" value="${p.dias[0]}">
+    <label>Último día</label><input type="date" id="pl-b" value="${p.dias[p.dias.length - 1]}">
+    <label style="display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink)"><input type="checkbox" id="pl-f" style="width:20px;height:20px" ${p.dias.some(d=> [0, 6].includes(fechaLocal(d).getDay())) ? "checked" : ""}> Incluir sábado y domingo</label>
+    <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 10px">
+      <div><label>Parten</label><input type="time" id="pl-d" value="${p.desde}"></div><div><label>Terminan</label><input type="time" id="pl-h" value="${p.hasta}"></div>
+      <div><label>Pausa desde</label><input type="time" id="pl-pd" value="${p.pausa_desde}"></div><div><label>Minutos de pausa</label><input type="number" inputmode="numeric" min="0" max="240" id="pl-pm" value="${p.pausa_min}"></div></div>
+    <button id="pl-ok" style="width:100%;margin-top:14px">Guardar plan</button>${a.plan ? `<button id="pl-no" class="ghost" style="width:100%">Cancelar</button>` : ""}`;
+  const q = s=> c.querySelector(s);
+  const leer = ()=>{
+    const dias = [], fin = q("#pl-b").value;
+    if(q("#pl-a").value && fin) for(const d = fechaLocal(q("#pl-a").value); dias.length < 60; d.setDate(d.getDate() + 1)){
+      const s = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      if(s > fin) break;
+      if(q("#pl-f").checked || ![0, 6].includes(d.getDay())) dias.push(s);
+    }
+    return {dias, desde: q("#pl-d").value, hasta: q("#pl-h").value, pausa_desde: q("#pl-pd").value || "13:00", pausa_min: Number(q("#pl-pm").value) || 0};
+  };
+  c.querySelectorAll("input").forEach(i=> i.onchange = ()=>{ const n = leer(); if(n.dias.length) _avPlan = n; });
+  q("#pl-ok").onclick = async ev=>{
+    const n = leer();
+    if(!n.dias.length) return toast("Revisa las fechas: no queda ningún día de conteo.");
+    if(!n.desde || !n.hasta || n.hasta <= n.desde) return toast("La hora de término debe ser posterior a la de inicio.");
+    ev.target.disabled = true;
+    try{
+      await rpc("app_sup_guardar_plan", {..._supArgs(), p_dias: n.dias, p_desde: n.desde, p_hasta: n.hasta, p_pausa_desde: n.pausa_desde, p_pausa_min: n.pausa_min});
+      _avEdita = _avPlan = null; await cargarAvance(); render(); toast("Plan guardado.");
+    }catch(e){ toast("Error: " + e.message); ev.target.disabled = false; }
+  };
+  if(q("#pl-no")) q("#pl-no").onclick = ()=>{ _avEdita = _avPlan = null; render(); };
+  return c;
+}
+
+/* Excel sin librerias: un .xlsx es un ZIP con archivos XML (aqui sin comprimir). */
+function crearXlsx(hojas){
+  const X = s=> String(s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const col = n=> n < 26 ? String.fromCharCode(65 + n) : String.fromCharCode(64 + Math.floor(n / 26)) + String.fromCharCode(65 + n % 26);
+  // Estilos: 0 normal, 1 titulo, 2 encabezado, 3 entero, 4 porcentaje, 5 decimal, 6 fecha, 7 fecha y hora, 8 pesos, 9 nota, 10 bien, 11 alerta, 12 mal
+  const EST = {t: 1, h: 2, n: 3, p: 4, d: 5, f: 6, fh: 7, m: 8, nota: 9, ok: 10, warn: 11, bad: 12};
+  const serie = s=>{ const [a, m, d, h, mi, se] = s.split(/[-T:]/).map(Number); return Date.UTC(a, m - 1, d, h || 0, mi || 0, se || 0) / 864e5 + 25569; };
+  const celda = (v, r, c)=>{
+    if(v === null || v === undefined || v === "") return "";
+    const [x, e] = Array.isArray(v) ? v : [v, typeof v === "number" ? "n" : ""], ref = `${col(c)}${r}`, s = EST[e] || 0;
+    if(x === null || x === undefined || x === "") return "";
+    if(e === "f" || e === "fh") return `<c r="${ref}" s="${s}"><v>${serie(x)}</v></c>`;
+    return typeof x === "number" ? `<c r="${ref}" s="${s}"><v>${x}</v></c>` : `<c r="${ref}" s="${s}" t="inlineStr"><is><t xml:space="preserve">${X(x)}</t></is></c>`;
+  };
+  const hoja = h=> `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView workbookViewId="0" showGridLines="0">${h.fijar ? `<pane ySplit="${h.fijar}" topLeftCell="A${h.fijar + 1}" activePane="bottomLeft" state="frozen"/>` : ""}</sheetView></sheetViews><cols>${h.anchos.map((w, i)=> `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join("")}</cols><sheetData>${
+    h.filas.map((f, i)=> `<row r="${i + 1}">${f.map((v, c)=> celda(v, i + 1, c)).join("")}</row>`).join("")}</sheetData>${h.filtro ? `<autoFilter ref="A${h.fijar}:${col(h.anchos.length - 1)}${h.filas.length}"/>` : ""}<pageSetup orientation="landscape" fitToHeight="0"/></worksheet>`;
+  const NS = "http://schemas.openxmlformats.org/", R = NS + "officeDocument/2006/relationships", CAB = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`;
+  const xf = (n, f, l, extra)=> `<xf numFmtId="${n}" fontId="${f}" fillId="${l}" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"${extra ? ` applyAlignment="1">${extra}</xf>` : "/>"}`;
+  const fuente = (c, b, z)=> `<font>${b ? "<b/>" : ""}<sz val="${z || 11}"/><color rgb="FF${c}"/><name val="Calibri"/></font>`, relleno = c=> `<fill><patternFill patternType="solid"><fgColor rgb="FF${c}"/></patternFill></fill>`;
+  const estilos = `${CAB}<styleSheet xmlns="${NS}spreadsheetml/2006/main"><numFmts count="5"><numFmt numFmtId="168" formatCode="0.0%"/><numFmt numFmtId="164" formatCode="dd\\-mm\\-yyyy"/><numFmt numFmtId="165" formatCode="dd\\-mm\\-yyyy\\ hh:mm"/><numFmt numFmtId="166" formatCode="&quot;$&quot;#,##0;\\-&quot;$&quot;#,##0"/><numFmt numFmtId="167" formatCode="#,##0.0"/></numFmts>
+    <fonts count="7">${fuente("1A1D23")}${fuente("1A1D23", 1, 16)}${fuente("FFFFFF", 1)}${fuente("6B7280")}${fuente("1E7A46", 1)}${fuente("8A5A00", 1)}${fuente("B42318", 1)}</fonts>
+    <fills count="6"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>${relleno("1F3A5F")}${relleno("E6F4EA")}${relleno("FFF4D6")}${relleno("FDE8E6")}</fills>
+    <borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+    <cellXfs count="13">${xf(0,0,0)}${xf(0,1,0)}${xf(0,2,2,'<alignment horizontal="center" vertical="center" wrapText="1"/>')}${xf(3,0,0)}${xf(168,0,0)}${xf(167,0,0)}${xf(164,0,0,'<alignment horizontal="left"/>')}${xf(165,0,0,'<alignment horizontal="left"/>')}${xf(166,0,0)}${xf(0,3,0)}${[[4, 3], [5, 4], [6, 5]].map(([f, l])=> xf(0, f, l, '<alignment horizontal="center"/>')).join("")}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+  const arch = {
+    "[Content_Types].xml": `${CAB}<Types xmlns="${NS}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${hojas.map((_, i)=> `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}</Types>`,
+    "_rels/.rels": `${CAB}<Relationships xmlns="${NS}package/2006/relationships"><Relationship Id="rId1" Type="${R}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+    "xl/workbook.xml": `${CAB}<workbook xmlns="${NS}spreadsheetml/2006/main" xmlns:r="${R}"><sheets>${hojas.map((h, i)=> `<sheet name="${X(h.nombre)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("")}</sheets>${hojas.some(h=> h.filtro) ? `<definedNames>${hojas.map((h, i)=> h.filtro ? `<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">'${X(h.nombre)}'!$A$${h.fijar}:$${col(h.anchos.length - 1)}$${h.filas.length}</definedName>` : "").join("")}</definedNames>` : ""}</workbook>`,
+    "xl/_rels/workbook.xml.rels": `${CAB}<Relationships xmlns="${NS}package/2006/relationships">${hojas.map((_, i)=> `<Relationship Id="rId${i + 1}" Type="${R}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("")}<Relationship Id="rId${hojas.length + 1}" Type="${R}/styles" Target="styles.xml"/></Relationships>`,
+    "xl/styles.xml": estilos};
+  hojas.forEach((h, i)=> arch[`xl/worksheets/sheet${i + 1}.xml`] = hoja(h));
+  // ZIP
+  const tabla = Array.from({length: 256}, (_, n)=>{ for(let k = 0; k < 8; k++) n = n & 1 ? 0xEDB88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
+  const crc = b=>{ let c = 0xFFFFFFFF; for(const x of b) c = tabla[(c ^ x) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+  const le = (...p)=>{ const o = []; p.forEach(([v, n])=>{ for(let i = 0; i < n; i++) o.push((v >>> (8 * i)) & 255); }); return new Uint8Array(o); };
+  const enc = new TextEncoder(), partes = [], central = []; let pos = 0, tam = 0;
+  Object.entries(arch).forEach(([nombre, txt])=>{
+    const n = enc.encode(nombre), b = enc.encode(txt), base = [[20, 2], [0x0800, 2], [0, 2], [0, 2], [0x21, 2], [crc(b), 4], [b.length, 4], [b.length, 4], [n.length, 2], [0, 2]];
+    const c1 = le([0x04034b50, 4], ...base), c2 = le([0x02014b50, 4], [20, 2], ...base, [0, 2], [0, 2], [0, 2], [0, 4], [pos, 4]);
+    partes.push(c1, n, b); central.push(c2, n); pos += c1.length + n.length + b.length; tam += c2.length + n.length;
+  });
+  const k = Object.keys(arch).length;
+  return new Blob([...partes, ...central, le([0x06054b50, 4], [0, 2], [0, 2], [k, 2], [k, 2], [tam, 4], [pos, 4], [0, 2])], {type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
+}
+async function excelAvance(){
+  const [a, t] = await Promise.all([rpc("app_sup_avance", _supArgs()), rpc("app_sup_tablero", _supArgs())]);
+  _av = a;
+  const N = x=> x === null || x === undefined ? null : Number(x), frac = (x, y)=> y ? [N(x) / N(y), "p"] : null, H = f=> f.map(x=> [x, "h"]);
+  const est = (r, e, tot)=>{ if(tot && r >= tot) return ["Terminó", "ok"]; const s = estadoPlan(r, e); return [s[0], {"pill-ok": "ok", "pill-warn": "warn", "pill-bad": "bad"}[s[1]] || ""]; };
+  const cab = (tit)=> [[[tit, "t"]], [[`${S.sesion.nombre || "Inventario"}. Datos al ${a.ahora.slice(8, 10)}-${a.ahora.slice(5, 7)}-${a.ahora.slice(0, 4)} ${a.ahora.slice(11, 16)}`, "nota"]], []];
+  const hoy = a.ahora.slice(0, 10), l = t.lineas;
+  const resumen = {nombre: "Resumen", anchos: [44, 30, 18, 18, 18, 16, 18, 16], filas: [...cab("Avance del inventario"),
+    H(["Indicador", "Valor"]),
+    ["Estado contra el plan", est(a.contadas, a.esperado, a.meta)],
+    ["Líneas por contar (total)", N(a.meta)], ["Líneas contadas", N(a.contadas)], ["Avance", frac(a.contadas, a.meta)],
+    ["Líneas esperadas a esta hora", N(a.esperado)], ["Avance esperado a esta hora", frac(a.esperado, a.meta)],
+    ["Diferencia contra lo esperado", a.contadas - a.esperado], ["Líneas pendientes", a.meta - a.contadas],
+    ["Líneas en recuento", N(a.recuento)], ["Avance en unidades de sistema", frac(a.unidades_contadas, a.unidades)],
+    [`Ritmo actual (líneas por hora${a.ritmo_base === "hoy" ? ", hoy" : a.ritmo_base ? ", días anteriores" : ""})`, a.ritmo_hora ? [N(a.ritmo_hora), "d"] : "Sin datos"],
+    ["Ritmo del plan (líneas por hora)", [N(a.ritmo_plan), "d"]],
+    ["Ritmo necesario desde ahora (líneas por hora)", a.contadas >= a.meta ? "No aplica" : a.ritmo_necesario ? [N(a.ritmo_necesario), "d"] : "Sin tiempo en el plan"],
+    ["Término a este ritmo", terminoTxt(a)],
+    ["Exactitud (líneas cerradas sin diferencia)", frac(l.exactas, l.cerradas)], ["Diferencia neta", [N(l.dif_neta), "m"]], ["Faltante", [N(l.faltante), "m"]], ["Sobrante", [N(l.sobrante), "m"]],
+    ["OUTLET y MERMA por definir (fuera del total)", N(a.por_definir)], [],
+    H(["Día", "Meta del día", "Contadas", "Cumplimiento del día", "Meta acumulada", "Acumulado", "Diferencia acumulada", "Equipos"]),
+    ...a.dias.map(d=> d.fecha > hoy ? [[d.fecha, "f"], N(d.meta), null, null, N(d.meta_acum)] :
+      [[d.fecha, "f"], d.en_plan ? N(d.meta) : null, N(d.contadas), d.en_plan ? frac(d.contadas, d.meta) : null, N(d.meta_acum), N(d.acum), N(d.acum) - N(d.meta_acum), N(d.equipos)]),
+    [], [[`Plan: de ${a.plan.desde} a ${a.plan.hasta}, con ${a.plan.pausa_min} min de pausa. La meta de hoy es la del día completo.`, "nota"]],
+    [["Las diferencias en $ no descuentan CICLICO y consideran solo lo ya contado.", "nota"]]]};
+  const eq = [...a.equipos].sort((x, y)=> (x.contadas - x.esperado) - (y.contadas - y.esperado));
+  const equipos = {nombre: "Equipos", fijar: 4, filtro: true, anchos: [24, 14, 14, 14, 11, 14, 14, 16, 12, 14, 14, 18], filas: [...cab("Avance por equipo"),
+    H(["Líder", "Usuario", "Líneas que le tocan", "Contadas", "Avance", "Esperadas a esta hora", "Diferencia", "Estado", "Hoy", "Última hora", "Unidades", "Último conteo"]),
+    ...eq.map(e=> [quien(e.nombre), e.nombre, N(e.total), N(e.contadas), frac(e.contadas, e.total), N(e.esperado), e.contadas - e.esperado, est(e.contadas, e.esperado, e.total), N(e.hoy), N(e.ultima_hora), N(e.unidades), [e.ultimo, "fh"]])]};
+  const sectores = {nombre: "Sectores", fijar: 4, filtro: true, anchos: [34, 32, 12, 12, 12, 11, 16, 18, 18], filas: [...cab("Avance por sector"),
+    H(["Sector", "Equipo", "Líneas", "Contadas", "Cerradas", "Avance", "Ubicaciones", "Ubicaciones pendientes", "Diferencia neta"]),
+    ...t.sectores.filter(s=> s.lineas).map(s=> [s.nombre.startsWith("NO CONTAR") ? "OUTLET y MERMA" : s.nombre.replace(/Stock\//g, ""), s.nombres ? quien(s.nombres) : s.cerradas >= s.lineas ? "Cerrado" : s.nombre.startsWith("NO CONTAR") ? "Por definir" : "Sin equipo",
+      N(s.lineas), N(s.contadas), N(s.cerradas), frac(s.contadas, s.lineas), N(s.ubic), N(s.ubic_pend), [N(s.dif_neta), "m"]])]};
+  const horas = {nombre: "Por hora", fijar: 4, filtro: true, anchos: [20, 12, 14, 12, 20], filas: [...cab("Ritmo por hora"),
+    H(["Hora", "Líneas", "Unidades", "Equipos", "Líneas por equipo"]),
+    ...a.horas.map(h=> [[h.hora, "fh"], N(h.contadas), N(h.unidades), N(h.equipos), [N(h.contadas) / N(h.equipos), "d"]])]};
+  const url = URL.createObjectURL(crearXlsx([resumen, equipos, sectores, horas])), k = document.createElement("a");
+  const nom = sinTilde(S.sesion.nombre || "inventario").replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+  k.href = url; k.download = `avance_${nom}_${a.ahora.slice(8, 10)}-${a.ahora.slice(5, 7)}-${a.ahora.slice(0, 4)}_${a.ahora.slice(11, 13)}${a.ahora.slice(14, 16)}.xlsx`;
+  document.body.appendChild(k); k.click(); k.remove(); setTimeout(()=> URL.revokeObjectURL(url), 60000);
 }
 
 /* ------------------------ DIFERENCIAS POR PRODUCTO --------------------------- */
