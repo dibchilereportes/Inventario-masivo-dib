@@ -222,7 +222,7 @@ function cargarSesionLocal(){
 function cerrarSesionLocal(){
   try{ localStorage.removeItem(KEY_SESION); }catch(e){}
   S.usuario = null; S.sesion = null; S.ubicActual = S.lineaActual = S.lineasUbicacion = null;
-  _tab = _alertas = _prod = _difs = _detalle = _zonasDetalle = _ubicaciones = _recuentos = _diferidas = _sectores = _personas = _prg = _av = _sec = null; _avEdita = null;
+  _tab = _alertas = _prod = _difs = _detalle = _zonasDetalle = _ubicaciones = _recuentos = _diferidas = _sectores = _personas = _prg = _av = _sec = _comp = null; _avEdita = null;
   _busquedaProd = {texto: "", resultados: []}; _nombres = {}; _sesiones = null; _filtroUbic = "";
   S.pantalla = "login";
   document.querySelectorAll("[data-capa]").forEach(c=> c.remove());
@@ -246,6 +246,7 @@ function render(){
   else if(S.pantalla === "tolerancias") app.appendChild(viewTolerancias());
   else if(S.pantalla === "detalle") app.appendChild(viewDetalle());
   else if(S.pantalla === "diferencia") app.appendChild(viewDiferencia());
+  else if(S.pantalla === "compartidos") app.appendChild(viewCompartidos());
   else if(S.pantalla === "sector") app.appendChild(viewSector());
   else if(S.pantalla === "programa") app.appendChild(viewPrograma());
   else if(S.pantalla === "nombres") app.appendChild(viewNombres());
@@ -926,6 +927,7 @@ function viewLineas(){
           }).catch(e=> toast("Error: " + e.message));
         };
         btnRe.onclick = ()=>{
+          if(S.lineasUbicacion.filter(x=> x.sku === l.sku).length > 1){ S.lineaActual = l; S._volverA = "lineas"; S.pantalla = "contar-ciego"; renderContarCiego(); return; }
           const val = prompt(`Vuelve a contar ${l.sku} completo (reemplaza el ${fmt(l.final_qty ?? l.contado)} anterior):`);
           if(val === null || val.trim() === "" || isNaN(parseFloat(val))) return;
           rpc("app_recontar_propio", {
@@ -1066,6 +1068,7 @@ function viewBuscarProducto(){
           }).catch(e=> toast("Error: " + e.message));
         };
         btnRe.onclick = ()=>{
+          if(_busquedaProd.resultados.filter(x=> x.ubicacion === l.ubicacion).length > 1){ entrar(); S.pantalla = "contar-ciego"; renderContarCiego(); return; }
           const val = prompt(`Vuelve a contar ${l.sku} completo en ${l.ubicacion} (reemplaza el ${fmt(l.final_qty ?? l.contado)} anterior):`);
           if(val === null || val.trim() === "" || isNaN(parseFloat(val))) return;
           rpc("app_recontar_propio", {
@@ -1210,11 +1213,13 @@ function volverDeConteo(recargar){
   S.pantalla = S._volverA || "lineas";
   render();
   if(S.pantalla === "sector" && _sec) window.scrollTo(0, _sec.pos || 0);
+  if(S.pantalla === "compartidos") window.scrollTo(0, _compPos);
   if(!recargar) return;
   if(S.pantalla === "lineas") cargarLineas(S.ubicActual.ubicacion);
   else if(S.pantalla === "buscarProducto") buscarPorSku(_busquedaProd.texto);
   else if(S.pantalla === "recuentos") cargarRecuentos();
   else if(S.pantalla === "sector") cargarSector();
+  else if(S.pantalla === "compartidos") cargarCompartidos();
 }
 function viewContar(){
   const l = S.lineaActual;
@@ -1231,6 +1236,8 @@ function viewContar(){
       <span class="muted">Stock teórico (esperado)</span>
       <span style="font-weight:700;font-size:18px">${fmt(l.esperado)}</span>
     </div>
+    ${l.compartida && empresasSesion().length > 1 ? `<div style="margin-top:8px;background:var(--warn-bg);border-radius:10px;padding:10px 12px;font-size:13px">
+      Este producto también está en la otra empresa en esta ubicación. Pon aquí solo lo de <b>${esc(l.empresa)}</b>: no repitas las mismas unidades en las dos.</div>` : ""}
     ${(l.salidas && l.salidas.length) ? `
       <div style="margin-top:8px">
         <div class="muted" style="font-size:12px;margin-bottom:4px">Salidas recientes (puede explicar un sobrante)</div>
@@ -1340,10 +1347,28 @@ async function avisarResultado(linea, cantidad){
   toast(!d ? "Recuento guardado." : `Queda como conteo real: ${fmt(cantidad)}. ` + (Number(d.diferencia)
     ? `Diferencia ${conSigno(d.diferencia)} (teórico ${fmt(d.teorico)}).` : "Cuadra con el sistema."), 5000);
 }
-function renderContarCiego(){
+// Un producto que esta en DIB y DECOSTORE en la misma ubicacion es un solo
+// monton fisico: se recuenta junto y el sistema reparte entre las empresas.
+async function renderContarCiego(){
   const l = S.lineaActual;
   const app = document.getElementById("app");
   app.innerHTML = "";
+  if(empresasSesion().length > 1){
+    app.appendChild(topbar("Recuento", ()=> volverDeConteo(true)));
+    const c = document.createElement("div"); c.className = "card"; app.appendChild(c);
+    c.innerHTML = `<div class="empty"><span class="spinner"></span><br>Cargando…</div>`;
+    const sigue = ()=> S.pantalla === "contar-ciego" && S.lineaActual === l;
+    try{
+      const ls = (await rpc("app_lineas_ubicacion", {p_sesion: S.sesion.sesion_id, p_ubicacion: S.ubicActual.ubicacion})).filter(x=> x.sku === l.sku);
+      if(!sigue()) return;
+      if(ls.length > 1) return renderContarJunto(ls);
+    }catch(e){
+      if(!sigue()) return;
+      c.innerHTML = `<div class="empty">No se pudo revisar si está en otra empresa: ${esc(e.message)}</div><button style="width:100%">Reintentar</button>`;
+      c.querySelector("button").onclick = renderContarCiego; return;
+    }
+    app.innerHTML = "";
+  }
   const idem = `web-${l.linea_id}-${Date.now()}`;
   const pase = l.estado === "verif3" ? 3 : 2;
   app.appendChild(topbar("Recuento", ()=> volverDeConteo(true)));
@@ -1389,6 +1414,56 @@ function renderContarCiego(){
     }
   };
   input.focus();
+}
+
+function renderContarJunto(ls){
+  const l = S.lineaActual, app = document.getElementById("app"), idem = `fis-${l.linea_id}-${Date.now()}`;
+  const cuentan = ls.filter(x=> x.estado !== "no_requiere"), fijas = ls.filter(x=> x.estado === "no_requiere");
+  let aparte = false;
+  app.innerHTML = "";
+  app.appendChild(topbar("Recuento", ()=> volverDeConteo(true)));
+  const card = document.createElement("div"); card.className = "card"; app.appendChild(card);
+  const pintar = ()=>{
+    card.innerHTML = `
+      <h2>${esc(l.sku)}</h2>
+      <div class="muted">${esc(l.producto)} · ${esc(S.ubicActual.ubicacion)}</div>
+      <div style="margin:12px 0 0;background:var(--warn-bg);border-radius:10px;padding:10px 12px;font-size:14px">
+        <b>Está en ${ls.map(x=> esc(x.empresa)).join(" y ")}.</b> ${aparte ? "Pon lo de cada empresa por separado, sin repetir unidades." : "Cuenta <b>todo lo que hay</b> en esta ubicación, sin separar. El sistema lo reparte."}</div>
+      <div class="muted" style="margin-top:10px;font-size:13px">Queda como conteo real de las dos. No se muestra el teórico ni el conteo anterior.${fijas.length ? ` Incluye lo de ${fijas.map(x=> esc(x.empresa)).join(" y ")}, aunque no requiera conteo.` : ""}</div>
+      ${aparte ? cuentan.map(x=> `<label>${esc(x.empresa)}</label><input type="number" inputmode="decimal" step="any" min="0" data-emp="${x.linea_id}">`).join("") + `<div id="cj-suma" style="font-weight:600;margin-top:10px"></div>`
+        : `<label style="margin-top:14px">Total físico</label><div class="num-row"><button id="menos" class="secondary">−</button><input id="cantidad" type="number" inputmode="decimal" step="any"><button id="mas" class="secondary">+</button></div>`}
+      <button id="btn-guardar" style="width:100%;margin-top:10px">Guardar recuento</button>
+      ${cuentan.length > 1 && !fijas.length ? `<button id="cj-modo" class="ghost" style="width:100%">${aparte ? "Contar todo junto" : "Sé cuánto es de cada empresa"}</button>` : ""}`;
+    const q = s=> card.querySelector(s), campos = [...card.querySelectorAll("[data-emp]")], num = i=> i.value.trim() === "" ? NaN : parseFloat(i.value);
+    if(aparte){
+      const suma = ()=>{ q("#cj-suma").textContent = `Total: ${fmt(campos.reduce((a, i)=> a + (num(i) || 0), 0))}`; };
+      campos.forEach(i=> i.oninput = suma); suma(); campos[0].focus();
+    }else{
+      const inp = q("#cantidad");
+      q("#menos").onclick = ()=>{ inp.value = Math.max(0, (parseFloat(inp.value) || 0) - 1); };
+      q("#mas").onclick = ()=>{ inp.value = (parseFloat(inp.value) || 0) + 1; };
+      inp.focus();
+    }
+    if(q("#cj-modo")) q("#cj-modo").onclick = ()=>{ aparte = !aparte; pintar(); };
+    q("#btn-guardar").onclick = async ev=>{
+      const vals = aparte ? campos.map(num) : [num(q("#cantidad"))];
+      if(vals.some(v=> isNaN(v) || v < 0)){ toast(aparte ? "Ingresa la cantidad de cada empresa (0 si no hay)." : "Ingresa una cantidad."); return; }
+      const b = ev.target; b.disabled = true; b.textContent = "Guardando…";
+      try{
+        const res = await rpc("app_recontar_fisico", {p_sesion: S.sesion.sesion_id, p_ubicacion: S.ubicActual.ubicacion, p_sku: l.sku,
+          p_usuario: S.usuario.usuario_id, p_total: vals.reduce((a, v)=> a + v, 0),
+          p_detalle: aparte ? Object.fromEntries(campos.map((i, k)=> [i.dataset.emp, vals[k]])) : null,
+          p_vistos: Object.fromEntries(ls.map(x=> [x.linea_id, x.estado])), p_idem: idem});
+        volverDeConteo(true);
+        const d = Number(res.total) - Number(res.teorico);
+        toast(`Queda ${res.lineas.map(x=> `${x.empresa} ${fmt(x.contado)}`).join(" y ")}. ${d ? `Diferencia ${conSigno(d)} (teórico ${fmt(res.teorico)}).` : "Cuadra con el sistema."}`, 6000);
+      }catch(e){
+        toast(/app_recontar_fisico/.test(e.message) ? "Falta correr el paso 55 en Supabase. No se guardó." : "Error: " + e.message, 5000);
+        b.disabled = false; b.textContent = "Guardar recuento";
+      }
+    };
+  };
+  pintar();
 }
 
 /* -------------------------------- DIFERIDAS --------------------------------- */
@@ -1501,6 +1576,7 @@ async function cargarSupervisor(){
     _tabError = null; _tabHora = new Date();
   }catch(e){ _tabError = e.message; }
   await cargarNombres();
+  if(empresasSesion().length > 1){ try{ _comp = await rpc("app_sup_compartidos", _supArgs()); }catch(e){ _comp = null; } }
   if(_tabVista === "avance") await cargarAvance();
   await cargarAlertas();
   if(_tabVista === "productos") await cargarProductos(true);
@@ -1621,6 +1697,13 @@ function vistaSectores(t){
       </div>
       ${s.lineas > s.cerradas ? `<div style="font-size:13px;margin-top:6px;color:var(--accent);font-weight:600">${[s.contadas > s.cerradas ? `${fmt(s.contadas - s.cerradas)} por recontar` : "", s.lineas > s.contadas ? `${fmt(s.lineas - s.contadas)} sin contar` : ""].filter(Boolean).join(" · ")} ›</div>` : ""}
     </div>`).join("");
+  if(_comp && _comp.length){
+    const av = document.createElement("div"); av.id = "ir-comp";
+    av.style.cssText = "background:var(--warn-bg);border-radius:10px;padding:11px 12px;cursor:pointer;font-size:14px";
+    av.innerHTML = `<b>${fmt(_comp.length)} recuento(s) hechos por una sola empresa ›</b><div class="muted" style="font-size:12px">El producto está en DIB y DECOSTORE en la misma ubicación y el total no cuadra. Revisa si se contó dos veces.</div>`;
+    av.onclick = ()=>{ S.pantalla = "compartidos"; _compPos = 0; render(); window.scrollTo(0, 0); cargarCompartidos(); };
+    el.querySelector("h3").after(av);
+  }
   t.sectores.filter(s=> s.lineas > s.cerradas).forEach(s=>{ el.querySelector(`[data-sec="${s.id}"]`).onclick = ()=> abrirSector(s); });
   return el;
 }
@@ -1819,18 +1902,21 @@ function viewSector(){
     el.appendChild(tabs);
   }
   const lista = vista === "rec" ? rec : pend, pos = u=> d.orden.has(u) ? d.orden.get(u) : 1e9, cmp = (a, b)=> a < b ? -1 : a > b ? 1 : 0;
+  const clave = l=> l.ubicacion + "\u0001" + l.sku, otras = new Map();
+  todas.forEach(l=> otras.set(clave(l), (otras.get(clave(l)) || new Set()).add(l.empresa)));
   lista.sort((a, b)=> pos(a.ubicacion) - pos(b.ubicacion) || cmp(a.ubicacion, b.ubicacion) || cmp(a.sku, b.sku) || cmp(a.empresa, b.empresa));
   const card = document.createElement("div"); card.className = "card"; el.appendChild(card);
   card.innerHTML = `<div class="muted" style="font-size:13px">${vista === "rec" ? "Toca un producto para recontarlo. Va a ciegas, igual que para el contador, y esa cantidad queda como definitiva." : "Toca un producto para contarlo."}</div>`;
-  let ult = null; const vs = empresasSesion().length > 1;
+  let ult = null; const vs = empresasSesion().length > 1, vistos = new Set();
   lista.forEach(l=>{
+    if(vista === "rec"){ if(vistos.has(clave(l))) return; vistos.add(clave(l)); }      // se recuenta una vez para las dos empresas
     if(l.ubicacion !== ult){
       ult = l.ubicacion;
       card.insertAdjacentHTML("beforeend", `<div class="row" style="font-weight:700;padding:14px 0 4px"><span>${esc(l.ubicacion)}</span><span class="muted" style="font-size:12px;font-weight:400">${fmt(lista.filter(x=> x.ubicacion === ult).length)}</span></div>`);
     }
     const it = document.createElement("div"); it.className = "list-item"; it.dataset.linea = l.linea_id;
     const quienC = l.ultimo_contador ? `Contó ${esc(quien(l.ultimo_contador))}` : "";
-    it.innerHTML = `<div style="min-width:0"><div style="font-weight:600">${esc(l.sku)} ${vs ? `<span class="pill pill-c">${esc(l.empresa)}</span>` : ""}</div>
+    it.innerHTML = `<div style="min-width:0"><div style="font-weight:600">${esc(l.sku)} ${vs ? `<span class="pill pill-c">${esc((vista === "rec" ? [...otras.get(clave(l))].sort() : [l.empresa]).join(" + "))}</span>` : ""}</div>
       <div class="muted" style="font-size:12px">${esc(l.producto)}</div>${quienC ? `<div class="muted" style="font-size:12px">${quienC}</div>` : ""}
       ${["diferida", "arbitraje"].includes(l.estado) ? `<div style="margin-top:4px">${pillEstado(l.estado)}</div>` : ""}</div><span class="muted">&rsaquo;</span>`;
     it.style.cursor = "pointer";
@@ -1840,6 +1926,39 @@ function viewSector(){
         if(v === null || v.trim() === "" || isNaN(parseFloat(v)) || parseFloat(v) < 0) return;
         try{ await rpc("app_arbitrar", {p_linea: l.linea_id, p_supervisor: S.usuario.usuario_id, p_cantidad: parseFloat(v)}); toast("Resuelta."); }catch(e){ toast("Error: " + e.message); }
         cargarSector(); } : ()=> contarDeSector(l);
+    card.appendChild(it);
+  });
+  return el;
+}
+
+/* ------------------ RECUENTOS HECHOS POR UNA SOLA EMPRESA ---------------------- */
+let _comp = null, _compPos = 0, _compZona = "";
+async function cargarCompartidos(){
+  try{ _comp = await rpc("app_sup_compartidos", _supArgs()); }catch(e){ toast("Error: " + e.message); _comp = _comp || []; }
+  if(S.pantalla === "compartidos"){ const y = window.scrollY; render(); window.scrollTo(0, y); }
+}
+function viewCompartidos(){
+  const el = document.createElement("div");
+  el.appendChild(topbar("Revisar recuentos", ()=>{ S.pantalla = "supervisor"; _tabVista = "sectores"; render(); cargarSupervisor(); }));
+  const cab = document.createElement("div"); cab.className = "card"; el.appendChild(cab);
+  if(!_comp){ cab.innerHTML = `<div class="empty"><span class="spinner"></span><br>Cargando…</div>`; return el; }
+  if(!_comp.length){ cab.innerHTML = `<div class="empty"><b style="color:var(--ok)">Nada por revisar.</b></div>`; return el; }
+  const zonas = [...new Set(_comp.map(x=> x.zona || ""))].sort((a, b)=> a.localeCompare(b, "es", {numeric: true}));
+  if(!zonas.includes(_compZona)) _compZona = "";
+  cab.innerHTML = `<div class="muted" style="font-size:13px">Se recontó una empresa y la otra quedó como estaba. Si pusiste todo lo físico en una sola, está contado dos veces. Toca el producto e ingresa el <b>total físico</b> de las dos: sale de la lista.</div>
+    <select id="cp-z" style="margin-top:10px"><option value="">Todos los sectores (${fmt(_comp.length)})</option>${zonas.map(z=> `<option value="${esc(z)}" ${z === _compZona ? "selected" : ""}>${esc(zonaCorta(z) || "Sin sector")} (${fmt(_comp.filter(x=> (x.zona || "") === z).length)})</option>`).join("")}</select>`;
+  cab.querySelector("#cp-z").onchange = ev=>{ _compZona = ev.target.value; render(); };
+  const card = document.createElement("div"); card.className = "card"; el.appendChild(card);
+  let ult = null;
+  _comp.filter(x=> !_compZona || x.zona === _compZona).forEach(x=>{
+    if(x.ubicacion !== ult){ ult = x.ubicacion; card.insertAdjacentHTML("beforeend", `<div style="font-weight:700;padding:14px 0 4px">${esc(ult)}</div>`); }
+    const it = document.createElement("div"); it.dataset.comp = x.sku; it.style.cssText = "padding:11px 0;border-top:1px solid var(--line);cursor:pointer";
+    it.innerHTML = `<div class="row"><b>${esc(x.sku)}</b><span class="pill ${x.dif > 0 ? "pill-bad" : "pill-warn"}">${x.dif > 0 ? "Posible duplicado" : "Falta"} ${conSigno(x.dif)}</span></div>
+      <div class="muted" style="font-size:12px">${esc(x.producto)}</div>
+      ${x.lineas.map(l=> `<div class="row" style="font-size:13px;margin-top:4px"><span>${esc(l.empresa)}${l.por ? ` <span class="muted" style="font-size:12px">recontó ${esc(quien(l.por))}, ${fmtFecha(l.en)}</span>` : ""}</span>
+        <span style="white-space:nowrap">${fmt(l.teorico)} → <b>${l.contado === null ? "sin contar" : fmt(l.contado)}</b></span></div>`).join("")}`;
+    it.onclick = ()=>{ _compPos = window.scrollY; S._volverA = "compartidos"; S.ubicActual = {ubicacion: x.ubicacion};
+      S.lineaActual = {linea_id: `${x.ubicacion}-${x.sku}`, sku: x.sku, producto: x.producto, estado: "verificacion"}; S.pantalla = "contar-ciego"; renderContarCiego(); };
     card.appendChild(it);
   });
   return el;
