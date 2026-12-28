@@ -515,6 +515,7 @@ function viewMenu(){
     ${S.usuario.rol === "supervisor" ? `<button id="m-tol" class="secondary" style="width:100%">Tolerancias</button>` : ""}
     <button id="m-cambiar" class="ghost" style="width:100%">Cambiar de inventario</button>
     <button id="m-salir" class="ghost" style="width:100%;color:var(--bad)">Cerrar sesión</button>
+    <div class="muted" style="font-size:12px;text-align:center;margin-top:8px">Versión ${VERSION}</div>
   `;
   el.appendChild(card);
   card.querySelector("#m-ubic").onclick = ()=>{ S.pantalla="ubicaciones"; render(); cargarUbicaciones(); };
@@ -542,6 +543,7 @@ function viewMenu(){
   return el;
 }
 
+const VERSION = "56 (28-12)";      // para saber que app tiene cada celular
 /* ---------------------------- UBICACIONES --------------------------------- */
 let _ubicaciones = null;
 let _zonasAbiertas = new Set();   // sectores terminados que el contador desplegó
@@ -1347,13 +1349,28 @@ async function avisarResultado(linea, cantidad){
   toast(!d ? "Recuento guardado." : `Queda como conteo real: ${fmt(cantidad)}. ` + (Number(d.diferencia)
     ? `Diferencia ${conSigno(d.diferencia)} (teórico ${fmt(d.teorico)}).` : "Cuadra con el sistema."), 5000);
 }
+// Solo para el supervisor: teorico y conteo anterior de cada empresa.
+function tablaTeorico(ls){
+  if(S.usuario.rol !== "supervisor" || !ls.length) return "";
+  const ant = l=> l.estado === "no_requiere" ? null : l.final_qty ?? l.contado, n = "text-align:right;padding:7px 0 7px 8px", vs = empresasSesion().length > 1;
+  const con = ls.filter(l=> ant(l) !== null), te = ls.reduce((a, l)=> a + Number(l.esperado), 0), ca = con.reduce((a, l)=> a + Number(ant(l)), 0);
+  const fila = (x, a, b, neg)=> `<tr style="border-top:1px solid var(--line)${neg ? ";font-weight:700" : ""}"><td style="padding:7px 0">${x}</td><td style="${n}">${fmt(a)}</td><td style="${n}">${b === null ? "—" : fmt(b)}</td><td style="${n}">${b === null ? "—" : conSigno(b - a)}</td></tr>`;
+  const cic = Math.max(...ls.map(l=> Number(l.ciclico_qty) || 0)) || Math.min(...ls.map(l=> Number(l.ciclico_qty) || 0));
+  return `<div data-teorico style="margin-top:12px;border:1px solid var(--line);border-radius:10px;padding:6px 12px">
+    <table style="width:100%;border-collapse:collapse;font-size:14px"><tr class="muted" style="font-size:12px"><th style="text-align:left;font-weight:600;padding:7px 0">${vs ? "Empresa" : ""}</th><th style="${n};font-weight:600">Teórico</th><th style="${n};font-weight:600">Contado antes</th><th style="${n};font-weight:600">Dif.</th></tr>
+    ${ls.map(l=> fila(vs ? esc(l.empresa) + (l.estado === "no_requiere" ? ` <span class="muted" style="font-size:12px">sin conteo</span>` : "") : "Esta ubicación", Number(l.esperado), ant(l) === null ? null : Number(ant(l)))).join("")}
+    ${ls.length > 1 ? fila("Total", te, con.length === ls.length ? ca : null, true) : ""}</table>
+    ${cic ? `<div class="muted" style="font-size:12px;padding:4px 0">En CICLICO hay ${fmt(cic)} de este producto.</div>` : ""}</div>`;
+}
 // Un producto que esta en DIB y DECOSTORE en la misma ubicacion es un solo
 // monton fisico: se recuenta junto y el sistema reparte entre las empresas.
 async function renderContarCiego(){
   const l = S.lineaActual;
   const app = document.getElementById("app");
   app.innerHTML = "";
-  if(empresasSesion().length > 1){
+  let detalle = "";
+  const sup = S.usuario.rol === "supervisor";
+  if(sup || empresasSesion().length > 1){
     app.appendChild(topbar("Recuento", ()=> volverDeConteo(true)));
     const c = document.createElement("div"); c.className = "card"; app.appendChild(c);
     c.innerHTML = `<div class="empty"><span class="spinner"></span><br>Cargando…</div>`;
@@ -1362,9 +1379,10 @@ async function renderContarCiego(){
       const ls = (await rpc("app_lineas_ubicacion", {p_sesion: S.sesion.sesion_id, p_ubicacion: S.ubicActual.ubicacion})).filter(x=> x.sku === l.sku);
       if(!sigue()) return;
       if(ls.length > 1) return renderContarJunto(ls);
+      detalle = tablaTeorico(ls);
     }catch(e){
       if(!sigue()) return;
-      c.innerHTML = `<div class="empty">No se pudo revisar si está en otra empresa: ${esc(e.message)}</div><button style="width:100%">Reintentar</button>`;
+      c.innerHTML = `<div class="empty">No se pudieron cargar los datos del producto: ${esc(e.message)}</div><button style="width:100%">Reintentar</button>`;
       c.querySelector("button").onclick = renderContarCiego; return;
     }
     app.innerHTML = "";
@@ -1377,7 +1395,8 @@ async function renderContarCiego(){
   card.innerHTML = `
     <h2>${l.sku} ${l.empresa && l.empresa !== "UNICA" && empresasSesion().length > 1 ? `<span class="pill pill-c">${l.empresa}</span>` : ""}</h2>
     <div class="muted">${l.producto || ""} · ${S.ubicActual.ubicacion}</div>
-    <div class="muted" style="margin-top:10px;font-size:13px"><b>La cantidad que pongas ahora queda como conteo real.</b> Vuelve a contar lo que ves: no se muestra el teórico ni el conteo anterior.</div>
+    <div class="muted" style="margin-top:10px;font-size:13px"><b>La cantidad que pongas ahora queda como conteo real.</b> ${sup ? "" : "Vuelve a contar lo que ves: no se muestra el teórico ni el conteo anterior."}</div>
+    ${detalle}
     <div class="num-row">
       <button id="menos" class="secondary">−</button>
       <input id="cantidad" type="number" inputmode="decimal" step="any">
@@ -1429,7 +1448,8 @@ function renderContarJunto(ls){
       <div class="muted">${esc(l.producto)} · ${esc(S.ubicActual.ubicacion)}</div>
       <div style="margin:12px 0 0;background:var(--warn-bg);border-radius:10px;padding:10px 12px;font-size:14px">
         <b>Está en ${ls.map(x=> esc(x.empresa)).join(" y ")}.</b> ${aparte ? "Pon lo de cada empresa por separado, sin repetir unidades." : "Cuenta <b>todo lo que hay</b> en esta ubicación, sin separar. El sistema lo reparte."}</div>
-      <div class="muted" style="margin-top:10px;font-size:13px">Queda como conteo real de las dos. No se muestra el teórico ni el conteo anterior.${fijas.length ? ` Incluye lo de ${fijas.map(x=> esc(x.empresa)).join(" y ")}, aunque no requiera conteo.` : ""}</div>
+      <div class="muted" style="margin-top:10px;font-size:13px">Queda como conteo real de las dos.${S.usuario.rol === "supervisor" ? "" : " No se muestra el teórico ni el conteo anterior."}${fijas.length ? ` Incluye lo de ${fijas.map(x=> esc(x.empresa)).join(" y ")}, aunque no requiera conteo.` : ""}</div>
+      ${tablaTeorico(ls)}
       ${aparte ? cuentan.map(x=> `<label>${esc(x.empresa)}</label><input type="number" inputmode="decimal" step="any" min="0" data-emp="${x.linea_id}">`).join("") + `<div id="cj-suma" style="font-weight:600;margin-top:10px"></div>`
         : `<label style="margin-top:14px">Total físico</label><div class="num-row"><button id="menos" class="secondary">−</button><input id="cantidad" type="number" inputmode="decimal" step="any"><button id="mas" class="secondary">+</button></div>`}
       <button id="btn-guardar" style="width:100%;margin-top:10px">Guardar recuento</button>
@@ -1576,7 +1596,7 @@ async function cargarSupervisor(){
     _tabError = null; _tabHora = new Date();
   }catch(e){ _tabError = e.message; }
   await cargarNombres();
-  if(empresasSesion().length > 1){ try{ _comp = await rpc("app_sup_compartidos", _supArgs()); }catch(e){ _comp = null; } }
+  if(empresasSesion().length > 1){ try{ _comp = await rpc("app_sup_compartidos", _supArgs()); }catch(e){ _comp = {error: e.message}; } }
   if(_tabVista === "avance") await cargarAvance();
   await cargarAlertas();
   if(_tabVista === "productos") await cargarProductos(true);
@@ -1697,6 +1717,7 @@ function vistaSectores(t){
       </div>
       ${s.lineas > s.cerradas ? `<div style="font-size:13px;margin-top:6px;color:var(--accent);font-weight:600">${[s.contadas > s.cerradas ? `${fmt(s.contadas - s.cerradas)} por recontar` : "", s.lineas > s.contadas ? `${fmt(s.lineas - s.contadas)} sin contar` : ""].filter(Boolean).join(" · ")} ›</div>` : ""}
     </div>`).join("");
+  if(_comp && _comp.error) el.querySelector("h3").insertAdjacentHTML("afterend", `<div style="background:var(--bad-bg);color:var(--bad);border-radius:10px;padding:10px 12px;font-size:13px">No se pudo revisar si hay recuentos hechos por una sola empresa: ${esc(_comp.error)}</div>`);
   if(_comp && _comp.length){
     const av = document.createElement("div"); av.id = "ir-comp";
     av.style.cssText = "background:var(--warn-bg);border-radius:10px;padding:11px 12px;cursor:pointer;font-size:14px";
@@ -1906,7 +1927,7 @@ function viewSector(){
   todas.forEach(l=> otras.set(clave(l), (otras.get(clave(l)) || new Set()).add(l.empresa)));
   lista.sort((a, b)=> pos(a.ubicacion) - pos(b.ubicacion) || cmp(a.ubicacion, b.ubicacion) || cmp(a.sku, b.sku) || cmp(a.empresa, b.empresa));
   const card = document.createElement("div"); card.className = "card"; el.appendChild(card);
-  card.innerHTML = `<div class="muted" style="font-size:13px">${vista === "rec" ? "Toca un producto para recontarlo. Va a ciegas, igual que para el contador, y esa cantidad queda como definitiva." : "Toca un producto para contarlo."}</div>`;
+  card.innerHTML = `<div class="muted" style="font-size:13px">${vista === "rec" ? "Toca un producto para recontarlo. Como supervisor ves el teórico y lo contado antes; tu cantidad queda como definitiva." : "Toca un producto para contarlo."}</div>`;
   let ult = null; const vs = empresasSesion().length > 1, vistos = new Set();
   lista.forEach(l=>{
     if(vista === "rec"){ if(vistos.has(clave(l))) return; vistos.add(clave(l)); }      // se recuenta una vez para las dos empresas
@@ -1934,7 +1955,7 @@ function viewSector(){
 /* ------------------ RECUENTOS HECHOS POR UNA SOLA EMPRESA ---------------------- */
 let _comp = null, _compPos = 0, _compZona = "";
 async function cargarCompartidos(){
-  try{ _comp = await rpc("app_sup_compartidos", _supArgs()); }catch(e){ toast("Error: " + e.message); _comp = _comp || []; }
+  try{ _comp = await rpc("app_sup_compartidos", _supArgs()); }catch(e){ toast("Error: " + e.message); if(!Array.isArray(_comp)) _comp = []; }
   if(S.pantalla === "compartidos"){ const y = window.scrollY; render(); window.scrollTo(0, y); }
 }
 function viewCompartidos(){
