@@ -222,7 +222,7 @@ function cargarSesionLocal(){
 function cerrarSesionLocal(){
   try{ localStorage.removeItem(KEY_SESION); }catch(e){}
   S.usuario = null; S.sesion = null; S.ubicActual = S.lineaActual = S.lineasUbicacion = null;
-  _tab = _alertas = _prod = _difs = _detalle = _zonasDetalle = _ubicaciones = _recuentos = _diferidas = _sectores = _personas = _prg = _av = null; _avEdita = null;
+  _tab = _alertas = _prod = _difs = _detalle = _zonasDetalle = _ubicaciones = _recuentos = _diferidas = _sectores = _personas = _prg = _av = _sec = null; _avEdita = null;
   _busquedaProd = {texto: "", resultados: []}; _nombres = {}; _sesiones = null; _filtroUbic = "";
   S.pantalla = "login";
   document.querySelectorAll("[data-capa]").forEach(c=> c.remove());
@@ -246,6 +246,7 @@ function render(){
   else if(S.pantalla === "tolerancias") app.appendChild(viewTolerancias());
   else if(S.pantalla === "detalle") app.appendChild(viewDetalle());
   else if(S.pantalla === "diferencia") app.appendChild(viewDiferencia());
+  else if(S.pantalla === "sector") app.appendChild(viewSector());
   else if(S.pantalla === "programa") app.appendChild(viewPrograma());
   else if(S.pantalla === "nombres") app.appendChild(viewNombres());
   else if(S.pantalla === "exentos") app.appendChild(viewExentos());
@@ -1208,10 +1209,12 @@ function guardarProductoAgregado(sku, producto, empresa){
 function volverDeConteo(recargar){
   S.pantalla = S._volverA || "lineas";
   render();
+  if(S.pantalla === "sector" && _sec) window.scrollTo(0, _sec.pos || 0);
   if(!recargar) return;
   if(S.pantalla === "lineas") cargarLineas(S.ubicActual.ubicacion);
   else if(S.pantalla === "buscarProducto") buscarPorSku(_busquedaProd.texto);
   else if(S.pantalla === "recuentos") cargarRecuentos();
+  else if(S.pantalla === "sector") cargarSector();
 }
 function viewContar(){
   const l = S.lineaActual;
@@ -1347,7 +1350,7 @@ function renderContarCiego(){
   const card = document.createElement("div");
   card.className = "card";
   card.innerHTML = `
-    <h2>${l.sku}</h2>
+    <h2>${l.sku} ${l.empresa && l.empresa !== "UNICA" && empresasSesion().length > 1 ? `<span class="pill pill-c">${l.empresa}</span>` : ""}</h2>
     <div class="muted">${l.producto || ""} · ${S.ubicActual.ubicacion}</div>
     <div class="muted" style="margin-top:10px;font-size:13px"><b>La cantidad que pongas ahora queda como conteo real.</b> Vuelve a contar lo que ves: no se muestra el teórico ni el conteo anterior.</div>
     <div class="num-row">
@@ -1608,7 +1611,7 @@ function vistaSectores(t){
   const el = document.createElement("div");
   el.className = "card";
   el.innerHTML = `<h3>Sectores, del más atrasado al más avanzado</h3>` + t.sectores.map(s=>`
-    <div style="padding:12px 0;border-bottom:1px solid var(--line)">
+    <div data-sec="${s.id}" style="padding:12px 0;border-bottom:1px solid var(--line)${s.lineas > s.cerradas ? ";cursor:pointer" : ""}">
       <div class="row"><b>${esc(zonaCorta(s.nombre))}</b><b>${pct(s.cerradas, s.lineas)}%</b></div>
       <div class="muted" style="font-size:12px;margin-bottom:6px">${s.nombres ? esc(quien(s.nombres)) : s.cerradas >= s.lineas ? "Cerrado" : s.nombre.startsWith("NO CONTAR") ? "Por definir" : `<span style="color:var(--bad)">Sin equipo</span>`} · ${hace(s.ultima)}</div>
       ${barra(s.cerradas, s.contadas - s.cerradas, s.lineas - s.contadas)}
@@ -1616,7 +1619,9 @@ function vistaSectores(t){
         <span>${fmt(s.cerradas)}/${fmt(s.lineas)} líneas · quedan ${fmt(s.ubic_pend)} de ${fmt(s.ubic)} ubicaciones</span>
         <span>dif. ${fmtMoney(s.dif_neta)}</span>
       </div>
+      ${s.lineas > s.cerradas ? `<div style="font-size:13px;margin-top:6px;color:var(--accent);font-weight:600">${[s.contadas > s.cerradas ? `${fmt(s.contadas - s.cerradas)} por recontar` : "", s.lineas > s.contadas ? `${fmt(s.lineas - s.contadas)} sin contar` : ""].filter(Boolean).join(" · ")} ›</div>` : ""}
     </div>`).join("");
+  t.sectores.filter(s=> s.lineas > s.cerradas).forEach(s=>{ el.querySelector(`[data-sec="${s.id}"]`).onclick = ()=> abrirSector(s); });
   return el;
 }
 function vistaEquipos(t){
@@ -1746,6 +1751,97 @@ function viewSupervisor(){
     }catch(e){ toast("Error: " + e.message); }
   };
   el.appendChild(btnCerrar);
+  return el;
+}
+
+/* -------------------- LO QUE FALTA DE UN SECTOR (supervisor) ------------------ */
+// Mismo recuento a ciegas y mismo orden de ubicaciones que ve el contador. Lo
+// resuelto sale solo de la lista.
+let _sec = null;       // {id, nombre, equipo, lineas, orden, vista, pos, y, error}
+const PIDE_RECUENTO = ["verificacion", "verif3", "diferida", "arbitraje"];
+function abrirSector(s){
+  _sec = {id: s.id, nombre: s.nombre, equipo: s.nombres, lineas: null, orden: null, vista: null, pos: 0, y: window.scrollY, t: Date.now()};
+  S.pantalla = "sector"; render(); window.scrollTo(0, 0); cargarSector();
+}
+async function cargarSector(){
+  const d = _sec; if(!d) return;
+  try{
+    if(!d.orden){      // orden de ubicaciones tal como lo entrega la base al contador
+      d.orden = new Map();
+      try{ ((await rpc("app_sup_programa", _supArgs())).find(z=> z.zona_id === d.id) || {lista: []}).lista.forEach((u, i)=> d.orden.set(u[0], i)); }catch(e){}
+    }
+    d.lineas = await rpc("app_sup_lineas", {..._supArgs(), p_zona: d.id, p_limite: 1000}); d.error = null;
+  }catch(e){ d.error = e.message; }
+  if(S.pantalla === "sector" && _sec === d){ const y = window.scrollY; render(); window.scrollTo(0, y); }
+}
+setInterval(()=>{ if(S.pantalla === "sector" && !document.hidden) cargarSector(); }, 30000);
+async function contarDeSector(l){
+  const d = _sec; if(Date.now() - d.t < 500) return;      // segundo toque de un doble clic
+  d.pos = window.scrollY;
+  S._volverA = "sector"; S.ubicActual = {ubicacion: l.ubicacion};
+  if(l.estado !== "pendiente"){
+    S.lineaActual = {linea_id: l.linea_id, sku: l.sku, producto: l.producto, estado: l.estado, empresa: l.empresa};
+    S.pantalla = "contar-ciego"; renderContarCiego(); window.scrollTo(0, 0); return;
+  }
+  try{
+    const f = (await rpc("app_lineas_ubicacion", {p_sesion: S.sesion.sesion_id, p_ubicacion: l.ubicacion})).find(x=> x.linea_id === l.linea_id);
+    if(S.pantalla !== "sector") return;
+    if(!f || f.estado !== "pendiente"){ toast("Esta línea ya se contó."); return cargarSector(); }
+    S.lineaActual = f; S.pantalla = "contar"; render(); window.scrollTo(0, 0);
+  }catch(e){ toast("Error: " + e.message); }
+}
+function viewSector(){
+  const el = document.createElement("div"), d = _sec; el.style.userSelect = "none";
+  el.appendChild(topbar(esc(zonaCorta(d.nombre)), ()=>{ const y = d.y; S.pantalla = "supervisor"; _tabVista = "sectores"; render(); window.scrollTo(0, y); cargarSupervisor(); }));
+  const cab = document.createElement("div"); cab.className = "card"; el.appendChild(cab);
+  if(!d.lineas){
+    cab.innerHTML = d.error ? `<div class="empty">No se pudo cargar: ${esc(d.error)}</div>` : `<div class="empty"><span class="spinner"></span><br>Cargando…</div>`;
+    return el;
+  }
+  const todas = d.lineas.filter(l=> l.estado !== "no_requiere"), rec = todas.filter(l=> PIDE_RECUENTO.includes(l.estado)), pend = todas.filter(l=> l.estado === "pendiente");
+  const cerr = todas.length - rec.length - pend.length;
+  cab.innerHTML = `<div class="row"><b style="font-size:24px">${pct(cerr, todas.length)}%</b><span class="muted" style="font-size:13px">${fmt(cerr)} de ${fmt(todas.length)} líneas cerradas</span></div>
+    <div style="margin:8px 0">${barra(cerr, rec.length, pend.length)}</div>
+    ${d.equipo ? `<div class="muted" style="font-size:13px">${esc(quien(d.equipo))}</div>` : ""}
+    ${d.error ? `<div style="color:var(--bad);font-size:13px;margin-top:6px">No se pudo actualizar: ${esc(d.error)}</div>` : ""}`;
+  if(!rec.length && !pend.length){
+    const c = document.createElement("div"); c.className = "card";
+    c.innerHTML = `<div class="empty"><b style="color:var(--ok)">Sector completo.</b><br>Puedes cerrarlo en "Asignar equipos".</div>`;
+    el.appendChild(c); return el;
+  }
+  const vista = d.vista === "pend" && pend.length ? "pend" : rec.length ? "rec" : "pend";
+  if(rec.length && pend.length){
+    const tabs = document.createElement("div"); tabs.className = "tabs";
+    [["rec", `Por recontar (${fmt(rec.length)})`], ["pend", `Sin contar (${fmt(pend.length)})`]].forEach(([k, x])=>{
+      const b = document.createElement("div"); b.className = "tab" + (vista === k ? " active" : ""); b.textContent = x;
+      b.onclick = ()=>{ d.vista = k; render(); }; tabs.appendChild(b);
+    });
+    el.appendChild(tabs);
+  }
+  const lista = vista === "rec" ? rec : pend, pos = u=> d.orden.has(u) ? d.orden.get(u) : 1e9, cmp = (a, b)=> a < b ? -1 : a > b ? 1 : 0;
+  lista.sort((a, b)=> pos(a.ubicacion) - pos(b.ubicacion) || cmp(a.ubicacion, b.ubicacion) || cmp(a.sku, b.sku) || cmp(a.empresa, b.empresa));
+  const card = document.createElement("div"); card.className = "card"; el.appendChild(card);
+  card.innerHTML = `<div class="muted" style="font-size:13px">${vista === "rec" ? "Toca un producto para recontarlo. Va a ciegas, igual que para el contador, y esa cantidad queda como definitiva." : "Toca un producto para contarlo."}</div>`;
+  let ult = null; const vs = empresasSesion().length > 1;
+  lista.forEach(l=>{
+    if(l.ubicacion !== ult){
+      ult = l.ubicacion;
+      card.insertAdjacentHTML("beforeend", `<div class="row" style="font-weight:700;padding:14px 0 4px"><span>${esc(l.ubicacion)}</span><span class="muted" style="font-size:12px;font-weight:400">${fmt(lista.filter(x=> x.ubicacion === ult).length)}</span></div>`);
+    }
+    const it = document.createElement("div"); it.className = "list-item"; it.dataset.linea = l.linea_id;
+    const quienC = l.ultimo_contador ? `Contó ${esc(quien(l.ultimo_contador))}` : "";
+    it.innerHTML = `<div style="min-width:0"><div style="font-weight:600">${esc(l.sku)} ${vs ? `<span class="pill pill-c">${esc(l.empresa)}</span>` : ""}</div>
+      <div class="muted" style="font-size:12px">${esc(l.producto)}</div>${quienC ? `<div class="muted" style="font-size:12px">${quienC}</div>` : ""}
+      ${["diferida", "arbitraje"].includes(l.estado) ? `<div style="margin-top:4px">${pillEstado(l.estado)}</div>` : ""}</div><span class="muted">&rsaquo;</span>`;
+    it.style.cursor = "pointer";
+    it.onclick = l.estado === "diferida" ? ()=>{ S.pantalla = "diferidas"; render(); cargarDiferidas(); }
+      : l.estado === "arbitraje" ? async ()=>{
+        const v = prompt(`${l.sku} en ${l.ubicacion}: ¿cuál es la cantidad definitiva?`);
+        if(v === null || v.trim() === "" || isNaN(parseFloat(v)) || parseFloat(v) < 0) return;
+        try{ await rpc("app_arbitrar", {p_linea: l.linea_id, p_supervisor: S.usuario.usuario_id, p_cantidad: parseFloat(v)}); toast("Resuelta."); }catch(e){ toast("Error: " + e.message); }
+        cargarSector(); } : ()=> contarDeSector(l);
+    card.appendChild(it);
+  });
   return el;
 }
 
