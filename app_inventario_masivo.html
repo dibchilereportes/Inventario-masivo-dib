@@ -543,7 +543,7 @@ function viewMenu(){
   return el;
 }
 
-const VERSION = "58 (28-12)";      // para saber que app tiene cada celular
+const VERSION = "59 (29-12)";      // para saber que app tiene cada celular
 /* ---------------------------- UBICACIONES --------------------------------- */
 let _ubicaciones = null;
 let _zonasAbiertas = new Set();   // sectores terminados que el contador desplegó
@@ -2872,10 +2872,11 @@ let _usuariosDisp = null;
 async function cargarAsignacion(){
   try{
     await cargarNombres();
-    const [sec, us, tab] = await Promise.all([
+    const [sec, us, tab, prg] = await Promise.all([
       rpc("app_sup_sectores", {p_sesion: S.sesion.sesion_id, p_supervisor: S.usuario.usuario_id}),
       rpc("app_sup_usuarios", {p_supervisor: S.usuario.usuario_id}),
       rpc("app_sup_tablero", {p_sesion: S.sesion.sesion_id, p_supervisor: S.usuario.usuario_id}),
+      rpc("app_sup_programa", _supArgs()).catch(()=> []),      // rangos de ubicaciones; si falla, se asigna igual
     ]);
     // El tablero trae lo realmente cerrado (sin recuentos pendientes ni exentas).
     const av = {}; tab.sectores.forEach(s=> av[s.id] = s);
@@ -2883,7 +2884,9 @@ async function cargarAsignacion(){
       const s = av[z.zona_id] || {lineas: 0, contadas: 0, cerradas: 0};
       Object.assign(z, {total: s.lineas, cerradas: s.cerradas, sinContar: s.lineas - s.contadas, porResolver: s.contadas - s.cerradas});
       z.completo = z.cerradas >= z.total;
+      z.prg = prg.find(x=> x.zona_id === z.zona_id) || null;
     });
+    sec.sort((a, b)=> (a.prg ? a.prg.lugar : 1e9) - (b.prg ? b.prg.lugar : 1e9));      // en el orden de la bodega
     _sectores = sec; _usuariosDisp = us;
   }catch(e){ toast("Error: " + e.message); _sectores = []; _usuariosDisp = []; }
   if(S.pantalla === "asignar") render();
@@ -2891,6 +2894,11 @@ async function cargarAsignacion(){
 // Cerrar un sector = todo contado y resuelto: libera al equipo y, de una vez,
 // le entrega el siguiente. Lo contado no cambia. Si despues un movimiento de
 // Odoo crea una linea nueva ahi, el sector vuelve solo a "Sin equipo".
+function rangoCorto(z){
+  if(!z.prg) return "";
+  const r = z.prg.rangos; return r[0] + (r.length > 1 ? ` y ${r.length - 1} más` : "");
+}
+let _asigAbierto = null;      // sector con sus ubicaciones a la vista
 function agregarCierreSector(card, z, asignados, libres){
   card.querySelector(".sel-usuario").parentElement.remove();
   const conMas = asignados.every(a=> _sectores.some(o=> !o.completo && (o.asignados || []).some(x=> x.usuario_id === a.usuario_id)));
@@ -2899,7 +2907,7 @@ function agregarCierreSector(card, z, asignados, libres){
   caja.innerHTML = `
     <div class="muted" style="font-size:12px;margin-bottom:4px">Siguiente sector para ${esc(quien(asignados.map(a=> a.nombre).join(", ")))}</div>
     <select><option value="">${conMas ? "Ninguno: ya tiene otro asignado" : "Ninguno por ahora"}</option>${libres.map((o, i)=>
-      `<option value="${o.zona_id}" ${!conMas && i === 0 ? "selected" : ""}>${esc(zonaCorta(o.nombre))} · ${fmt(o.sinContar)} por contar</option>`).join("")}</select>
+      `<option value="${o.zona_id}" ${!conMas && i === 0 ? "selected" : ""}>${esc(zonaCorta(o.nombre))}${o.prg ? ` (${esc(rangoCorto(o))})` : ""} · ${fmt(o.sinContar)} por contar</option>`).join("")}</select>
     <button style="width:100%;margin-top:8px"></button>`;
   const sel = caja.querySelector("select"), b = caja.querySelector("button");
   const texto = ()=> b.textContent = sel.value ? "Cerrar y asignar el siguiente" : "Cerrar sector";
@@ -2969,7 +2977,7 @@ function viewAsignacion(){
   el.appendChild(tit);
   if(titulo === "Cerrados"){
     const c = document.createElement("div"); c.className = "card";
-    c.innerHTML = lista.map(z=> `<div class="row" style="padding:7px 0;font-size:14px"><span>${esc(z.nombre)}</span>
+    c.innerHTML = lista.map(z=> `<div class="row" style="padding:7px 0;font-size:14px"><span>${esc(z.nombre)}${z.prg ? `<br><span class="muted" style="font-size:12px">${esc(z.prg.rangos.join(", "))}</span>` : ""}</span>
       <span class="muted" style="font-size:12px">${z.total ? `${fmt(z.total)} líneas ✓` : "nada que contar"}</span></div>`).join("");
     el.appendChild(c);
     return;
@@ -2984,6 +2992,9 @@ function viewAsignacion(){
         <div style="font-weight:600">${esc(noContar(z) ? zonaCorta(z.nombre) : z.nombre)}</div>
         <div class="muted" style="font-size:12px;white-space:nowrap">${fmt(z.cerradas)}/${fmt(z.total)}</div>
       </div>
+      ${z.prg ? `<div style="font-size:15px;margin-top:4px;overflow-wrap:anywhere">${z.prg.rangos.map(x=> `<span style="white-space:nowrap">${esc(x)}</span>`).join(", ")}</div>
+      <div class="muted" style="font-size:12px;margin-top:2px">${fmt(z.prg.ubicaciones)} ubicación(es) · ${fmt(z.prg.lineas)} líneas · ${fmt(z.prg.unidades)} un.${z.prg.ubicaciones > 1 ? ` · <span data-ver style="color:var(--accent);font-weight:600;cursor:pointer"></span>` : ""}</div>
+      <div data-ubis style="flex-wrap:wrap;gap:6px;margin-top:8px"></div>` : ""}
       ${z.completo ? "" : `<div class="muted" style="font-size:12px;margin-top:4px">${[z.sinContar ? `faltan ${fmt(z.sinContar)} por contar` : "",
         z.porResolver ? `${fmt(z.porResolver)} con recuento o por resolver` : ""].filter(Boolean).join(" · ")}</div>`}
       <div class="chips" style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px"></div>
@@ -2992,6 +3003,14 @@ function viewAsignacion(){
         <button class="btn-agregar secondary">Agregar</button>
       </div>
     `;
+    const ver = card.querySelector("[data-ver]");
+    if(ver){
+      const ubis = card.querySelector("[data-ubis]");
+      ubis.innerHTML = z.prg.lista.map(u=> `<span class="pill ${u[2] >= u[1] ? "pill-ok" : "pill-c"}">${esc(u[0].replace("Stock/", ""))} · ${fmt(u[2])}/${fmt(u[1])}</span>`).join("");
+      const pinta = ()=>{ const ab = _asigAbierto === z.zona_id; ubis.style.display = ab ? "flex" : "none"; ver.textContent = ab ? "Ocultar" : "Ver todas"; };
+      ver.onclick = ()=>{ _asigAbierto = _asigAbierto === z.zona_id ? null : z.zona_id; pinta(); };
+      pinta();
+    }
     const chipsBox = card.querySelector(".chips");
     if(!asignados.length){
       chipsBox.innerHTML = `<span class="muted" style="font-size:13px">Sin contadores asignados.</span>`;
@@ -3021,6 +3040,7 @@ function viewAsignacion(){
     } else {
       sel.innerHTML = disponibles.map(u=>`<option value="${u.usuario_id}">${esc(quien(u.nombre, true))}</option>`).join("");
     }
+    card.dataset.zona = z.zona_id;
     card.querySelector(".btn-agregar").onclick = async ()=>{
       const uid = sel.value;
       if(!uid) return;
