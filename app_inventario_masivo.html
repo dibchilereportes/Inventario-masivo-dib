@@ -543,7 +543,7 @@ function viewMenu(){
   return el;
 }
 
-const VERSION = "59 (29-12)";      // para saber que app tiene cada celular
+const VERSION = "60 (29-12)";      // para saber que app tiene cada celular
 /* ---------------------------- UBICACIONES --------------------------------- */
 let _ubicaciones = null;
 let _zonasAbiertas = new Set();   // sectores terminados que el contador desplegó
@@ -770,7 +770,7 @@ function abrirUbicacionNueva(){
     if(texto.length < 2){ resultados.innerHTML = ""; return; }
     timer = setTimeout(async ()=>{
       try{
-        const barra = esBarra(texto), res = barra ? await resolverBarra(texto) : await rpc("app_buscar_sku", {p_sesion: S.sesion.sesion_id, p_texto: texto});
+        const barra = esBarra(texto), res = barra ? await resolverBarra(texto) : await buscarProductos(texto);
         resultados.innerHTML = "";
         (res || []).slice(0, 6).forEach(p=>{
           const item = document.createElement("div");
@@ -784,6 +784,7 @@ function abrirUbicacionNueva(){
           resultados.appendChild(item);
         });
         if(barra && !res.length) resultados.innerHTML = `<div class="muted" style="font-size:12px;padding:4px 2px">Ese código de barras no está asociado a un SKU. Busca por nombre.</div>`;
+        else if(soloDeco() && !res.length) resultados.innerHTML = `<div class="muted" style="font-size:12px;padding:4px 2px">No hay productos con stock aquí ni de marca Decoexpress que calcen. Avisa al supervisor.</div>`;
         else if(!res || !res.length){
           resultados.innerHTML = `<div class="muted" style="font-size:12px;padding:4px 2px">Sin coincidencias conocidas. Se usará "${texto.toUpperCase()}" tal cual.</div>`;
         }
@@ -803,6 +804,7 @@ function abrirUbicacionNueva(){
       sku = parcial.sku; producto = parcial.producto;
     }
     if(!sku){ toast("Indica el SKU o producto."); return; }
+    if(!skuSel && soloDeco()){ toast("Elige el producto de la lista."); return; }
     if(!skuSel && esBarra(buscar.value)){ toast("Ese código de barras no está asociado a un SKU. Busca el producto por nombre."); return; }
     const cantidadTxt = overlay.querySelector("#un-cantidad").value.trim();
     const cantidad = parseFloat(cantidadTxt);
@@ -881,10 +883,21 @@ async function cargarBarras(){
 async function resolverBarra(cod){
   const k = normBarra(cod);
   if(!_barras.mapa.has(k)){
-    const r = await rpc("app_sku_por_barra", {p_barra: cod});
+    const r = await barraEnOdoo(cod);
     if(r && r.length) _barras.mapa.set(k, r);
   }
   return _barras.mapa.get(k) || [];
+}
+// Bodega 56: solo lo que tiene stock en el inventario o es marca Decoexpress.
+const soloDeco = ()=> empresasSesion().join() === "DECOEXPRESS";
+async function buscarProductos(texto){
+  const a = {p_sesion: S.sesion.sesion_id, p_texto: texto};
+  try{ return await rpc("app_buscar_producto", a); }
+  catch(e){ if(!/app_buscar_producto/.test(e.message)) throw e; return rpc("app_buscar_sku", a); }      // sin paso 57
+}
+async function barraEnOdoo(cod){
+  try{ return await rpc("app_producto_por_barra", {p_sesion: S.sesion.sesion_id, p_barra: cod}); }
+  catch(e){ if(!/app_producto_por_barra/.test(e.message)) throw e; return rpc("app_sku_por_barra", {p_barra: cod}); }
 }
 const pareceBarra = v=>{ if(parseFloat(v) < 1e6) return false; toast("Esa cantidad parece un código de barras. Revísala.", 4000); return true; };
 
@@ -904,7 +917,7 @@ async function procesarCodigo(cod){
   }
   const set = new Set(skus.map(x=> x.sku)), hay = lis.datos.filter(d=> set.has(d.sku));
   if(!hay.length){
-    if(skus.length && !skus[0].producto){ try{ skus = await rpc("app_sku_por_barra", {p_barra: cod}); }catch(e){} }      // con el nombre
+    if(skus.length && !skus[0].producto){ try{ skus = await barraEnOdoo(cod); }catch(e){} }      // con el nombre
     return codigoSinLinea(cod, skus);
   }
   if(lis.inp.isConnected){ lis.inp.value = cod; lis.aplicar(); }
@@ -919,7 +932,7 @@ function codigoSinLinea(cod, skus){
   o.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:40;display:flex;align-items:flex-end";
   o.innerHTML = `<div class="card" style="width:100%;margin:0;border-radius:16px 16px 0 0"><h2 style="margin:0 0 8px">${skus.length ? enUbic ? "No está en esta ubicación" : "No está pendiente en este sector" : "Código sin SKU"}</h2>
     ${skus.length ? skus.map((x, i)=> `<div style="padding:10px 0;border-top:1px solid var(--line)"><b>${esc(x.sku)}</b><div class="muted" style="font-size:13px">${esc(x.producto || "")}</div>${enUbic ? `<button class="secondary" data-i="${i}" style="width:100%;margin-top:8px">Agregarlo a ${esc(S.ubicActual.ubicacion)}</button>` : ""}</div>`).join("")
-      : `<div style="font-size:14px">El código <b>${esc(cod)}</b> no está asociado a ningún SKU en Odoo. Busca el producto por descripción.</div>`}
+      : `<div style="font-size:14px">El código <b>${esc(cod)}</b> ${soloDeco() ? "no corresponde a un producto con stock aquí ni de marca Decoexpress" : "no está asociado a ningún SKU en Odoo"}. Busca el producto por descripción.</div>`}
     <button data-no class="ghost" style="width:100%;margin-top:10px">Cerrar</button></div>`;
   o.onclick = e=>{ if(e.target === o) o.remove(); };
   o.querySelector("[data-no]").onclick = ()=> o.remove();
@@ -1141,7 +1154,7 @@ async function buscarPorSku(texto){
     _busquedaProd.resultados = await rpc("app_lineas_por_sku",
       {p_sesion: S.sesion.sesion_id, p_sku: texto});
     if(!_busquedaProd.resultados.length && !_busquedaProd.parecidos)
-      _busquedaProd.parecidos = await rpc("app_buscar_sku", {p_sesion: S.sesion.sesion_id, p_texto: texto});
+      _busquedaProd.parecidos = await buscarProductos(texto);
   }catch(e){ toast("Error: " + e.message); _busquedaProd.resultados = []; }
   if(S.pantalla === "buscarProducto") render();
 }
@@ -1301,7 +1314,7 @@ function abrirAgregarProducto(){
     resultados.innerHTML = `<div class="muted" style="font-size:12px;padding:8px 2px"><span class="spinner"></span> Buscando…</div>`;
     timer = setTimeout(async ()=>{
       try{
-        const barra = esBarra(texto), res = barra ? await resolverBarra(texto) : await rpc("app_buscar_sku", {p_sesion: S.sesion.sesion_id, p_texto: texto});
+        const barra = esBarra(texto), res = barra ? await resolverBarra(texto) : await buscarProductos(texto);
         resultados.innerHTML = "";
         (res || []).forEach(p=>{
           const item = document.createElement("div");
@@ -1317,10 +1330,10 @@ function abrirAgregarProducto(){
         libre.style.cursor = "pointer";
         libre.innerHTML = `<div class="muted">Usar "<b>${texto.toUpperCase()}</b>" tal cual (no está en la lista)</div>`;
         libre.onclick = ()=>{ const p = partirSkuTexto(texto); elegir(p.sku, p.producto); };
-        if(!barra) resultados.appendChild(libre);      // un codigo de barras no es un SKU
+        if(!barra && !soloDeco()) resultados.appendChild(libre);      // un codigo de barras no es un SKU
         if(!res || !res.length){
           resultados.insertAdjacentHTML("afterbegin",
-            `<div class="muted" style="font-size:12px;padding:4px 2px">Sin coincidencias conocidas en esta sesión.</div>`);
+            `<div class="muted" style="font-size:12px;padding:4px 2px">${soloDeco() ? "No hay productos con stock aquí ni de marca Decoexpress que calcen. Si lo tienes en la mano, avisa al supervisor." : "Sin coincidencias conocidas en esta sesión."}</div>`);
         }
       }catch(e){ resultados.innerHTML = `<div class="muted">Error: ${e.message}</div>`; }
     }, 300);
