@@ -222,7 +222,7 @@ function cargarSesionLocal(){
 function cerrarSesionLocal(){
   try{ localStorage.removeItem(KEY_SESION); }catch(e){}
   S.usuario = null; S.sesion = null; S.ubicActual = S.lineaActual = S.lineasUbicacion = null;
-  _tab = _alertas = _prod = _difs = _detalle = _zonasDetalle = _ubicaciones = _recuentos = _diferidas = _sectores = _personas = _prg = _av = _sec = _comp = null; _avEdita = null;
+  _tab = _alertas = _prod = _difs = _detalle = _zonasDetalle = _ubicaciones = _recuentos = _diferidas = _sectores = _personas = _prg = _av = _sec = _comp = _lista = null; _avEdita = null;
   _busquedaProd = {texto: "", resultados: []}; _nombres = {}; _sesiones = null; _filtroUbic = "";
   S.pantalla = "login";
   document.querySelectorAll("[data-capa]").forEach(c=> c.remove());
@@ -543,7 +543,7 @@ function viewMenu(){
   return el;
 }
 
-const VERSION = "57 (28-12)";      // para saber que app tiene cada celular
+const VERSION = "58 (28-12)";      // para saber que app tiene cada celular
 /* ---------------------------- UBICACIONES --------------------------------- */
 let _ubicaciones = null;
 let _zonasAbiertas = new Set();   // sectores terminados que el contador desplegó
@@ -770,7 +770,7 @@ function abrirUbicacionNueva(){
     if(texto.length < 2){ resultados.innerHTML = ""; return; }
     timer = setTimeout(async ()=>{
       try{
-        const res = await rpc("app_buscar_sku", {p_sesion: S.sesion.sesion_id, p_texto: texto});
+        const barra = esBarra(texto), res = barra ? await resolverBarra(texto) : await rpc("app_buscar_sku", {p_sesion: S.sesion.sesion_id, p_texto: texto});
         resultados.innerHTML = "";
         (res || []).slice(0, 6).forEach(p=>{
           const item = document.createElement("div");
@@ -783,7 +783,8 @@ function abrirUbicacionNueva(){
           };
           resultados.appendChild(item);
         });
-        if(!res || !res.length){
+        if(barra && !res.length) resultados.innerHTML = `<div class="muted" style="font-size:12px;padding:4px 2px">Ese código de barras no está asociado a un SKU. Busca por nombre.</div>`;
+        else if(!res || !res.length){
           resultados.innerHTML = `<div class="muted" style="font-size:12px;padding:4px 2px">Sin coincidencias conocidas. Se usará "${texto.toUpperCase()}" tal cual.</div>`;
         }
       }catch(e){ resultados.innerHTML = `<div class="muted">Error: ${e.message}</div>`; }
@@ -802,6 +803,7 @@ function abrirUbicacionNueva(){
       sku = parcial.sku; producto = parcial.producto;
     }
     if(!sku){ toast("Indica el SKU o producto."); return; }
+    if(!skuSel && esBarra(buscar.value)){ toast("Ese código de barras no está asociado a un SKU. Busca el producto por nombre."); return; }
     const cantidadTxt = overlay.querySelector("#un-cantidad").value.trim();
     const cantidad = parseFloat(cantidadTxt);
     if(cantidadTxt === "" || isNaN(cantidad) || cantidad < 0){ toast("Indica la cantidad encontrada."); return; }
@@ -865,18 +867,142 @@ function pillEstado(e){
   const [txt, cls] = map[e] || [e, "muted"];
   return cls === "muted" ? `<span class="muted">${txt}</span>` : `<span class="pill ${cls}">${txt}</span>`;
 }
+/* ------------------------- CODIGOS DE BARRAS (EAN) ---------------------------- */
+let _barras = {sesion: null, mapa: new Map()};      // codigo normalizado -> [{sku, producto}]
+const normBarra = x=>{ const s = String(x || "").replace(/\s/g, "").toUpperCase(); return /^\d+$/.test(s) ? s.replace(/^0+/, "") : s; };
+const esBarra = x=> /^\d{8,14}$/.test(String(x || "").replace(/\s/g, ""));
+async function cargarBarras(){
+  const id = S.sesion && S.sesion.sesion_id;
+  if(!id || _barras.sesion === id) return;
+  _barras = {sesion: id, mapa: new Map()};
+  try{ (await rpc("app_barras_sesion", {p_sesion: id})).forEach(([b, sku])=>{ const m = _barras.mapa; m.has(b) ? m.get(b).push({sku}) : m.set(b, [{sku}]); }); }
+  catch(e){ if(_barras.sesion === id) _barras.sesion = null; }      // sin paso 56 o sin red: se reintenta
+}
+async function resolverBarra(cod){
+  const k = normBarra(cod);
+  if(!_barras.mapa.has(k)){
+    const r = await rpc("app_sku_por_barra", {p_barra: cod});
+    if(r && r.length) _barras.mapa.set(k, r);
+  }
+  return _barras.mapa.get(k) || [];
+}
+const pareceBarra = v=>{ if(parseFloat(v) < 1e6) return false; toast("Esa cantidad parece un código de barras. Revísala.", 4000); return true; };
+
+// Un codigo leido (lector o camara) abre el producto en la pantalla donde se esta.
+let _lista = null;      // {datos, inp, aplicar} de la lista en pantalla
+async function procesarCodigo(cod){
+  cod = String(cod || "").trim(); if(!cod) return;
+  const donde = S.pantalla, junto = s=> sinTilde(s).replace(/[^a-z0-9]/g, "");
+  if(donde === "buscarProducto") return buscarPorSku(cod);
+  if(donde !== "lineas" && donde !== "sector" || !_lista) return;
+  const lis = _lista;
+  let skus = lis.datos.filter(d=> d.j === junto(cod)).map(d=> ({sku: d.sku}));
+  if(!skus.length){
+    try{ skus = await resolverBarra(cod); }
+    catch(e){ toast("No se pudo revisar el código: " + e.message, 4000); return; }
+    if(S.pantalla !== donde || _lista !== lis) return;
+  }
+  const set = new Set(skus.map(x=> x.sku)), hay = lis.datos.filter(d=> set.has(d.sku));
+  if(!hay.length){
+    if(skus.length && !skus[0].producto){ try{ skus = await rpc("app_sku_por_barra", {p_barra: cod}); }catch(e){} }      // con el nombre
+    return codigoSinLinea(cod, skus);
+  }
+  if(lis.inp.isConnected){ lis.inp.value = cod; lis.aplicar(); }
+  if(new Set(hay.map(d=> d.sku)).size > 1){ toast("Ese código está en más de un SKU: elige cuál es.", 4000); return; }
+  const abrir = hay.find(d=> d.el.onclick);
+  if(abrir) abrir.el.click();
+  else{ toast("Este producto ya está contado aquí.", 4000); hay[0].el.scrollIntoView({block: "center"}); }
+}
+function codigoSinLinea(cod, skus){
+  document.querySelectorAll("[data-sincod]").forEach(x=> x.remove());
+  const o = document.createElement("div"), enUbic = S.pantalla === "lineas"; o.dataset.capa = "1"; o.dataset.sincod = "1";
+  o.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:40;display:flex;align-items:flex-end";
+  o.innerHTML = `<div class="card" style="width:100%;margin:0;border-radius:16px 16px 0 0"><h2 style="margin:0 0 8px">${skus.length ? enUbic ? "No está en esta ubicación" : "No está pendiente en este sector" : "Código sin SKU"}</h2>
+    ${skus.length ? skus.map((x, i)=> `<div style="padding:10px 0;border-top:1px solid var(--line)"><b>${esc(x.sku)}</b><div class="muted" style="font-size:13px">${esc(x.producto || "")}</div>${enUbic ? `<button class="secondary" data-i="${i}" style="width:100%;margin-top:8px">Agregarlo a ${esc(S.ubicActual.ubicacion)}</button>` : ""}</div>`).join("")
+      : `<div style="font-size:14px">El código <b>${esc(cod)}</b> no está asociado a ningún SKU en Odoo. Busca el producto por descripción.</div>`}
+    <button data-no class="ghost" style="width:100%;margin-top:10px">Cerrar</button></div>`;
+  o.onclick = e=>{ if(e.target === o) o.remove(); };
+  o.querySelector("[data-no]").onclick = ()=> o.remove();
+  o.querySelectorAll("[data-i]").forEach(b=> b.onclick = ()=>{ const x = skus[b.dataset.i]; o.remove(); continuarAgregarProducto(x.sku, x.producto || x.sku); });
+  document.body.appendChild(o);
+}
+// Lector fisico: escribe como teclado, muy rapido y con Enter al final. Se
+// reconoce sin tocar el buscador, y no deja que un codigo entre como cantidad.
+let _lec = {buf: "", t0: 0, ult: 0, campo: null, antes: ""};
+document.addEventListener("keydown", e=>{
+  const ahora = performance.now(), a = document.activeElement;
+  if(e.key && e.key.length === 1){
+    if(ahora - _lec.ult > 80) _lec = {buf: "", t0: ahora, ult: 0, campo: a && a.tagName === "INPUT" ? a : null, antes: a && a.tagName === "INPUT" ? a.value : ""};
+    _lec.buf += e.key; _lec.ult = ahora; return;
+  }
+  if(e.key !== "Enter") return;
+  const l = _lec; _lec = {buf: "", t0: 0, ult: 0, campo: null, antes: ""};
+  if(l.buf.length < 6 || ahora - l.ult > 150 || (l.ult - l.t0) / (l.buf.length - 1) > 50 || document.querySelector("[data-capa]")) return;
+  const cuenta = S.pantalla === "contar" || S.pantalla === "contar-ciego", buscador = l.campo && (l.campo.dataset.buscar !== undefined || l.campo.id === "bp-sku");
+  if(!cuenta && l.campo && !buscador) return;      // otro campo: se escribe normal
+  if(!cuenta && !["lineas", "sector", "buscarProducto"].includes(S.pantalla)) return;
+  e.preventDefault(); e.stopPropagation();
+  if(l.campo && l.campo.isConnected) l.campo.value = l.antes;
+  if(!cuenta) return void procesarCodigo(l.buf);
+  const act = S.lineaActual;
+  resolverBarra(l.buf).catch(()=> []).then(r=> toast(r.some(x=> x.sku === act.sku) ? `Correcto: es ${act.sku}. Ingresa la cantidad.` : "Escaneaste otro producto. Primero guarda la cantidad de este.", 4000));
+}, true);
+// Camara: solo donde el navegador trae lector incluido (Chrome en Android).
+let _camFormatos = null;
+(async ()=>{
+  try{
+    if(!("BarcodeDetector" in window) || !navigator.mediaDevices) return;
+    const hay = await BarcodeDetector.getSupportedFormats(), f = ["ean_13", "ean_8", "upc_a", "code_128", "code_39", "itf", "qr_code"].filter(x=> hay.includes(x));
+    if(f.includes("ean_13")) _camFormatos = f;
+  }catch(e){}
+})();
+function botonCamara(alLeer){
+  const b = document.createElement("button"); b.className = "secondary"; b.dataset.cam = "1"; b.textContent = "Escanear"; b.style.cssText = "width:100%;margin-top:8px";
+  b.onclick = ()=> abrirCamara(alLeer); return b;
+}
+async function abrirCamara(alLeer){
+  const o = document.createElement("div"); o.dataset.capa = "1";
+  o.style.cssText = "position:fixed;inset:0;background:#000;z-index:50;display:flex;flex-direction:column";
+  o.innerHTML = `<div style="position:relative;flex:1;min-height:0"><video playsinline muted style="width:100%;height:100%;object-fit:cover"></video>
+      <div style="position:absolute;left:8%;right:8%;top:38%;height:24%;border:3px solid #fff;border-radius:14px"></div>
+      <div data-msg style="position:absolute;left:0;right:0;bottom:16px;text-align:center;color:#fff;font-weight:600;text-shadow:0 1px 3px #000">Apunta al código de barras</div></div>
+    <div style="display:flex;gap:8px;padding:12px;background:#000"><button data-luz class="secondary" style="flex:1;display:none">Linterna</button><button data-no class="secondary" style="flex:1">Cancelar</button></div>`;
+  document.body.appendChild(o);
+  let flujo = null; const fin = ()=>{ if(flujo) flujo.getTracks().forEach(t=> t.stop()); o.remove(); };
+  o.querySelector("[data-no]").onclick = fin;
+  try{
+    flujo = await navigator.mediaDevices.getUserMedia({audio: false, video: {facingMode: "environment", width: {ideal: 1920}, height: {ideal: 1080}}});
+    if(!o.isConnected) return fin();
+    const v = o.querySelector("video"), pista = flujo.getVideoTracks()[0], luz = o.querySelector("[data-luz]");
+    v.srcObject = flujo; await v.play();
+    if(pista.getCapabilities && pista.getCapabilities().torch){ let on = false; luz.style.display = ""; luz.onclick = ()=>{ on = !on; pista.applyConstraints({advanced: [{torch: on}]}).catch(()=>{}); }; }
+    const det = new BarcodeDetector({formats: _camFormatos}); let previo = "";
+    while(o.isConnected){
+      let c = [];
+      try{ c = await det.detect(v); }catch(e){}
+      const val = c.length === 1 ? c[0].rawValue : "";
+      if(c.length > 1) o.querySelector("[data-msg]").textContent = "Hay más de un código: acércate a uno solo";
+      if(val && val === previo){ if(navigator.vibrate) navigator.vibrate(80); fin(); alLeer(val); return; }      // dos lecturas iguales
+      if(val) previo = val;
+      await new Promise(r=> setTimeout(r, 120));
+    }
+    fin();
+  }catch(e){ fin(); toast(e.name === "NotAllowedError" ? "Falta dar permiso de cámara a esta página en el navegador." : "No se pudo abrir la cámara: " + e.message, 5000); }
+}
+
 // Buscador sobre una lista ya dibujada: por codigo o descripcion, en cualquier
 // orden y sin tildes. Oculta filas en vez de redibujar, para no perder el foco.
 function buscadorLista(filas, valor, alCambiar){
   const c = document.createElement("div"); c.className = "card"; c.style.padding = "10px 12px";
-  c.innerHTML = `<div style="position:relative"><input data-buscar placeholder="Buscar código o descripción…" autocomplete="off" autocapitalize="off" style="padding-right:44px">
+  c.innerHTML = `<div style="position:relative"><input data-buscar placeholder="SKU, EAN o descripción…" autocomplete="off" autocapitalize="off" style="padding-right:44px">
     <button class="ghost" title="Borrar" style="position:absolute;right:2px;top:2px;bottom:2px;padding:0 12px">✕</button></div><div class="muted" style="font-size:12px"></div>`;
   const inp = c.querySelector("input"), x = c.querySelector("button"), res = c.lastElementChild, junto = s=> s.replace(/[^a-z0-9]/g, "");
   const datos = filas.map(f=>{ const s = sinTilde(f.texto); return {...f, s, j: junto(sinTilde(f.sku))}; });
   const aplicar = ()=>{
     const q = sinTilde(inp.value).trim(), pal = q.split(/\s+/).filter(Boolean), qj = junto(q);
+    const ean = new Set((_barras.mapa.get(normBarra(q)) || []).map(b=> b.sku));
     let n = 0;
-    datos.forEach(d=>{ d.ve = !pal.length || pal.every(w=> d.s.includes(w)) || (qj.length > 2 && d.j.includes(qj)); d.el.style.display = d.ve ? "" : "none"; if(d.ve) n++; });
+    datos.forEach(d=>{ d.ve = !pal.length || pal.every(w=> d.s.includes(w)) || (qj.length > 2 && d.j.includes(qj)) || ean.has(d.sku); d.el.style.display = d.ve ? "" : "none"; if(d.ve) n++; });
     x.style.display = q ? "" : "none";
     res.style.marginTop = q ? "6px" : "0";
     res.textContent = !q ? "" : n ? `${fmt(n)} de ${fmt(datos.length)} productos` : "Ningún producto calza. Prueba con parte del código o del nombre.";
@@ -887,8 +1013,12 @@ function buscadorLista(filas, valor, alCambiar){
   inp.onkeydown = e=>{      // lector de codigos o Enter: si queda uno solo, lo abre
     if(e.key !== "Enter") return;
     const v = datos.filter(d=> d.ve); inp.blur();
-    if(inp.value.trim() && v.length === 1 && v[0].el.onclick) v[0].el.click();
+    if(!inp.value.trim()) return;
+    if(esBarra(inp.value)) procesarCodigo(inp.value);
+    else if(v.length === 1 && v[0].el.onclick) v[0].el.click();
   };
+  if(_camFormatos) c.appendChild(botonCamara(procesarCodigo));
+  _lista = {datos, inp, aplicar};
   aplicar();
   return c;
 }
@@ -975,7 +1105,12 @@ function viewLineas(){
       filas.push({el: item, sku: l.sku, texto: `${l.sku} ${l.producto || ""}`});
     });
   }
-  if(filas.length > 5) el.appendChild(buscadorLista(filas, _filtroLin.texto, x=>{ _filtroLin.texto = x; }));
+  _lista = null; cargarBarras();
+  if(S.lineasUbicacion){
+    const bus = buscadorLista(filas, filas.length > 5 ? _filtroLin.texto : "", x=>{ _filtroLin.texto = x; });
+    if(filas.length > 5) el.appendChild(bus);
+    else if(_camFormatos) el.appendChild(botonCamara(procesarCodigo));
+  }
   el.appendChild(card);
 
   const btnAgregar = document.createElement("button");
@@ -998,9 +1133,14 @@ async function buscarPorSku(texto){
   if(S.pantalla === "buscarProducto") render();
   if(!texto) return;
   try{
+    if(esBarra(texto)){
+      const r = await resolverBarra(texto).catch(()=> []);
+      if(r.length > 1) _busquedaProd.parecidos = r;
+      if(r.length === 1) texto = _busquedaProd.texto = r[0].sku;
+    }
     _busquedaProd.resultados = await rpc("app_lineas_por_sku",
       {p_sesion: S.sesion.sesion_id, p_sku: texto});
-    if(!_busquedaProd.resultados.length)
+    if(!_busquedaProd.resultados.length && !_busquedaProd.parecidos)
       _busquedaProd.parecidos = await rpc("app_buscar_sku", {p_sesion: S.sesion.sesion_id, p_texto: texto});
   }catch(e){ toast("Error: " + e.message); _busquedaProd.resultados = []; }
   if(S.pantalla === "buscarProducto") render();
@@ -1016,7 +1156,7 @@ function viewBuscarProducto(){
   buscador.className = "card";
   buscador.innerHTML = `
     <div class="row" style="gap:8px">
-      <input id="bp-sku" placeholder="SKU o parte del nombre" value="${_busquedaProd.texto || ""}" style="flex:1">
+      <input id="bp-sku" placeholder="SKU, EAN o nombre" value="${_busquedaProd.texto || ""}" style="flex:1">
       <button id="bp-ir" style="width:auto">Buscar</button>
     </div>
     <div class="muted" style="font-size:12px;margin-top:6px">
@@ -1028,6 +1168,7 @@ function viewBuscarProducto(){
   const input = buscador.querySelector("#bp-sku");
   const ir = ()=> buscarPorSku(input.value);
   buscador.querySelector("#bp-ir").onclick = ir;
+  if(_camFormatos) buscador.appendChild(botonCamara(c=> procesarCodigo(c)));
   input.addEventListener("keydown", e=>{ if(e.key === "Enter") ir(); });
 
   const card = document.createElement("div");
@@ -1160,7 +1301,7 @@ function abrirAgregarProducto(){
     resultados.innerHTML = `<div class="muted" style="font-size:12px;padding:8px 2px"><span class="spinner"></span> Buscando…</div>`;
     timer = setTimeout(async ()=>{
       try{
-        const res = await rpc("app_buscar_sku", {p_sesion: S.sesion.sesion_id, p_texto: texto});
+        const barra = esBarra(texto), res = barra ? await resolverBarra(texto) : await rpc("app_buscar_sku", {p_sesion: S.sesion.sesion_id, p_texto: texto});
         resultados.innerHTML = "";
         (res || []).forEach(p=>{
           const item = document.createElement("div");
@@ -1176,7 +1317,7 @@ function abrirAgregarProducto(){
         libre.style.cursor = "pointer";
         libre.innerHTML = `<div class="muted">Usar "<b>${texto.toUpperCase()}</b>" tal cual (no está en la lista)</div>`;
         libre.onclick = ()=>{ const p = partirSkuTexto(texto); elegir(p.sku, p.producto); };
-        resultados.appendChild(libre);
+        if(!barra) resultados.appendChild(libre);      // un codigo de barras no es un SKU
         if(!res || !res.length){
           resultados.insertAdjacentHTML("afterbegin",
             `<div class="muted" style="font-size:12px;padding:4px 2px">Sin coincidencias conocidas en esta sesión.</div>`);
@@ -1296,6 +1437,7 @@ function viewContar(){
   card.querySelector("#btn-guardar").onclick = async ()=>{
     const val = input.value.trim();
     if(val === "" || isNaN(parseFloat(val))){ toast("Ingresa una cantidad."); return; }
+    if(pareceBarra(val)) return;
     const btn = card.querySelector("#btn-guardar");
     btn.disabled = true; btn.textContent = "Guardando…";
     try{
@@ -1443,6 +1585,7 @@ async function renderContarCiego(){
   card.querySelector("#btn-guardar").onclick = async ()=>{
     const val = input.value.trim();
     if(val === "" || isNaN(parseFloat(val))){ toast("Ingresa una cantidad."); return; }
+    if(pareceBarra(val)) return;
     const btn = card.querySelector("#btn-guardar");
     btn.disabled = true; btn.textContent = "Guardando…";
     try{
@@ -1500,6 +1643,7 @@ function renderContarJunto(ls){
     q("#btn-guardar").onclick = async ev=>{
       const vals = aparte ? campos.map(num) : [num(q("#cantidad"))];
       if(vals.some(v=> isNaN(v) || v < 0)){ toast(aparte ? "Ingresa la cantidad de cada empresa (0 si no hay)." : "Ingresa una cantidad."); return; }
+      if(vals.some(pareceBarra)) return;
       const b = ev.target; b.disabled = true; b.textContent = "Guardando…";
       try{
         const res = await rpc("app_recontar_fisico", {p_sesion: S.sesion.sesion_id, p_ubicacion: S.ubicActual.ubicacion, p_sku: l.sku,
@@ -1985,9 +2129,11 @@ function viewSector(){
     card.appendChild(it);
     const f = {el: it, sku: l.sku, texto: `${l.sku} ${l.producto || ""} ${l.ubicacion}`}; filas.push(f); cabs.get(cabU).push(it);
   });
-  if(filas.length > 5) el.insertBefore(buscadorLista(filas, d.texto, x=>{
+  cargarBarras();
+  const bus = buscadorLista(filas, filas.length > 5 ? d.texto : "", x=>{
     d.texto = x; cabs.forEach((its, h)=>{ h.style.display = its.some(i=> i.style.display !== "none") ? "" : "none"; });
-  }), card);
+  });
+  if(filas.length > 5) el.insertBefore(bus, card);
   return el;
 }
 
