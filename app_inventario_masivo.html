@@ -544,7 +544,7 @@ function viewMenu(){
   return el;
 }
 
-const VERSION = "61 (30-12)";      // para saber que app tiene cada celular
+const VERSION = "62 (30-12)";      // para saber que app tiene cada celular
 /* ---------------------------- UBICACIONES --------------------------------- */
 let _ubicaciones = null;
 let _zonasAbiertas = new Set();   // sectores terminados que el contador desplegó
@@ -555,7 +555,12 @@ async function cargarUbicaciones(){
   if(S.pantalla === "ubicaciones") render();
 }
 // Orden en que el contador ve sus sectores (a igual turno, por ubicacion).
-const turnoSector = z=> z.startsWith("NO CONTAR") ? 4 : /^QA/.test(z) ? 3 : /SROOM|^Entrada/.test(z) ? 2 : z.includes(" + ") ? 1 : 0;
+// Sale de las ubicaciones y no del nombre: el supervisor puede renombrar un sector.
+const turnoSector = (z, ubis)=>{
+  if(z.startsWith("NO CONTAR")) return 4;
+  const zonas = new Set(ubis.map(u=>{ const c = u.replace("Stock/", ""), m = c.match(/^([A-Za-z]+)\d/); return u === "QA" ? "QA" : m ? m[1] : u; }));
+  return zonas.has("QA") ? 3 : zonas.has("Stock/SROOM") || zonas.has("Entrada") ? 2 : zonas.size > 1 ? 1 : 0;
+};
 function zonaCorta(nombre){
   if(!nombre) return "";
   if(nombre.startsWith("NO CONTAR")) return "OUTLET y MERMA";
@@ -644,7 +649,8 @@ function renderListaUbicaciones(){
       card.appendChild(fin);
     }
     // Orden de trabajo: rack primero; despues los grupos de zonas chicas, SROOM y QA.
-    zonas.filter(z=> falta(z)).sort((a, b)=> turnoSector(a) - turnoSector(b)).concat(listas).forEach(zona=>{
+    const turno = z=> turnoSector(z, todas.filter(u=> u.zona === z).map(u=> u.ubicacion));
+    zonas.filter(z=> falta(z)).sort((a, b)=> turno(a) - turno(b)).concat(listas).forEach(zona=>{
       const n = falta(zona), abierta = n || filtro || _zonasAbiertas.has(zona);
       const head = document.createElement("div");
       head.className = "row";
@@ -2800,7 +2806,7 @@ function viewPrograma(){
   function pintar(){
     caja.innerHTML = "";
     const bt = _prgTexto.trim().toLowerCase(), calza = z=> !bt || z.lista.some(u=> u[0].toLowerCase().includes(bt));
-    const orden = l=> [...l].sort((a, b)=> turnoSector(a.nombre) - turnoSector(b.nombre) || a.lugar - b.lugar);
+    const orden = l=> [...l].sort((a, b)=> turnoSector(a.nombre, a.lista.map(u=> u[0])) - turnoSector(b.nombre, b.lista.map(u=> u[0])) || a.lugar - b.lugar);
     const equipos = [...new Set(_prg.flatMap(z=> z.equipo))].sort((a, b)=> Number(a.replace(/\D/g, "")) - Number(b.replace(/\D/g, "")));
     let hay = false;
     equipos.forEach(u=>{
@@ -3068,7 +3074,7 @@ function viewAsignacion(){
     const asignados = z.asignados || [];
     card.innerHTML = `
       <div class="row">
-        <div style="font-weight:600">${esc(noContar(z) ? zonaCorta(z.nombre) : z.nombre)}</div>
+        <div style="font-weight:600;min-width:0;overflow-wrap:anywhere">${esc(noContar(z) ? zonaCorta(z.nombre) : z.nombre)}${noContar(z) ? "" : ` <span data-ren style="color:var(--accent);font-size:12px;cursor:pointer;white-space:nowrap;padding:4px">Renombrar</span>`}</div>
         <div class="muted" style="font-size:12px;white-space:nowrap">${fmt(z.cerradas)}/${fmt(z.total)}</div>
       </div>
       ${z.prg ? `<div style="font-size:15px;margin-top:4px;overflow-wrap:anywhere">${z.prg.rangos.map(x=> `<span style="white-space:nowrap">${esc(x)}</span>`).join(", ")}</div>
@@ -3082,6 +3088,15 @@ function viewAsignacion(){
         <button class="btn-agregar secondary">Agregar</button>
       </div>
     `;
+    const ren = card.querySelector("[data-ren]");
+    if(ren) ren.onclick = async ()=>{
+      const n = prompt("Nombre nuevo del sector:", z.nombre);
+      if(n === null || !n.trim() || n.trim() === z.nombre) return;
+      try{
+        const q = await rpc("app_sup_renombrar_sector", {..._supArgs(), p_zona: z.zona_id, p_nombre: n});
+        toast(`Ahora se llama "${q}".`); const y = window.scrollY; await cargarAsignacion(); window.scrollTo(0, y);
+      }catch(e){ toast(/app_sup_renombrar_sector/.test(e.message) ? "Falta correr el paso 59 en Supabase." : "Error: " + e.message, 5000); }
+    };
     const ver = card.querySelector("[data-ver]");
     if(ver){
       const bm = document.createElement("button"); bm.className = "ghost"; bm.dataset.mover = "1"; bm.style.cssText = "width:100%;margin-top:8px;color:var(--accent)";
