@@ -246,6 +246,7 @@ function render(){
   else if(S.pantalla === "tolerancias") app.appendChild(viewTolerancias());
   else if(S.pantalla === "detalle") app.appendChild(viewDetalle());
   else if(S.pantalla === "diferencia") app.appendChild(viewDiferencia());
+  else if(S.pantalla === "mover") app.appendChild(viewMover());
   else if(S.pantalla === "compartidos") app.appendChild(viewCompartidos());
   else if(S.pantalla === "sector") app.appendChild(viewSector());
   else if(S.pantalla === "programa") app.appendChild(viewPrograma());
@@ -543,7 +544,7 @@ function viewMenu(){
   return el;
 }
 
-const VERSION = "60 (29-12)";      // para saber que app tiene cada celular
+const VERSION = "61 (30-12)";      // para saber que app tiene cada celular
 /* ---------------------------- UBICACIONES --------------------------------- */
 let _ubicaciones = null;
 let _zonasAbiertas = new Set();   // sectores terminados que el contador desplegó
@@ -2911,6 +2912,71 @@ function rangoCorto(z){
   if(!z.prg) return "";
   const r = z.prg.rangos; return r[0] + (r.length > 1 ? ` y ${r.length - 1} más` : "");
 }
+/* ------------------- MOVER UBICACIONES ENTRE SECTORES ------------------------- */
+let _mov = null;      // {z, sel, texto, dest, nombre, usuario, y}
+function abrirMover(z){
+  _mov = {z, sel: new Set(), texto: "", dest: "", nombre: "", usuario: "", y: window.scrollY};
+  S.pantalla = "mover"; render(); window.scrollTo(0, 0);
+}
+function cerrarMover(){ const y = _mov.y; S.pantalla = "asignar"; render(); window.scrollTo(0, y); }
+function viewMover(){
+  const el = document.createElement("div"), m = _mov, corta = u=> u.replace("Stock/", ""), lista = m.z.prg.lista;
+  el.appendChild(topbar("Mover ubicaciones", cerrarMover));
+  const cab = document.createElement("div"); cab.className = "card"; el.appendChild(cab);
+  cab.innerHTML = `<b>${esc(noContarNombre(m.z.nombre))}</b><div class="muted" style="font-size:13px;margin-top:2px">${fmt(lista.length)} ubicaciones · ${fmt(m.z.prg.lineas)} líneas${(m.z.asignados || []).length ? " · " + esc(quien(m.z.asignados.map(a=> a.nombre).join(", "))) : ""}</div>
+    <div class="muted" style="font-size:13px;margin-top:8px">Marca las que quieres sacar de este sector. Lo ya contado se mantiene.</div>
+    <input id="mv-t" style="margin-top:10px" placeholder="Filtrar, ej: HM01" value="${esc(m.texto)}" autocomplete="off">
+    <label style="display:flex;gap:10px;align-items:center;font-size:14px;color:var(--ink);margin:10px 0 0"><input type="checkbox" id="mv-todas" style="width:20px;height:20px;flex:none"> <span id="mv-tt"></span></label>`;
+  const card = document.createElement("div"); card.className = "card"; el.appendChild(card);
+  const filas = lista.map(u=>{
+    const it = document.createElement("label");
+    it.style.cssText = "display:flex;gap:10px;align-items:center;padding:10px 0;margin:0;border-top:1px solid var(--line);color:var(--ink);font-size:15px;cursor:pointer";
+    it.innerHTML = `<input type="checkbox" style="width:20px;height:20px;flex:none" ${m.sel.has(u[0]) ? "checked" : ""}><b style="flex:1;min-width:0;overflow-wrap:anywhere">${esc(corta(u[0]))}</b>
+      <span class="muted" style="font-size:13px;white-space:nowrap">${fmt(u[1])} línea${u[1] === 1 ? "" : "s"}${u[2] ? ` · ${u[2] >= u[1] ? "lista" : fmt(u[2]) + " hechas"}` : ""}</span>`;
+    const c = it.querySelector("input"); c.onchange = ()=>{ c.checked ? m.sel.add(u[0]) : m.sel.delete(u[0]); pinta(); };
+    card.appendChild(it); return {u, it, c};
+  });
+  const pie = document.createElement("div"); pie.className = "card"; el.appendChild(pie);
+  const otros = (_sectores || []).filter(z=> z.zona_id !== m.z.zona_id);
+  const contadores = (_usuariosDisp || []).filter(u=> u.rol === "contador" && esDeSuBodega(u.nombre, S.sesion));
+  pie.innerHTML = `<div id="mv-res" style="font-weight:600"></div>
+    <label>Llevarlas a</label><select id="mv-d"><option value="">Un sector nuevo</option>${otros.map(z=> `<option value="${z.zona_id}" ${m.dest === z.zona_id ? "selected" : ""}>${esc(noContarNombre(z.nombre))}${z.prg ? ` (${esc(rangoCorto(z))})` : ""}${(z.asignados || []).length ? " · " + esc(quien(z.asignados.map(a=> a.nombre).join(", "))) : ""}</option>`).join("")}</select>
+    <div id="mv-n"><label>Nombre del sector nuevo</label><input id="mv-nom" maxlength="60" value="${esc(m.nombre)}">
+      <label>Contador</label><select id="mv-u"><option value="">Sin equipo por ahora</option>${contadores.map(u=> `<option value="${u.usuario_id}" ${m.usuario === u.usuario_id ? "selected" : ""}>${esc(quien(u.nombre, true))}</option>`).join("")}</select></div>
+    <button id="mv-ok" style="width:100%;margin-top:14px">Mover</button>`;
+  const q = s=> el.querySelector(s), ve = f=> !m.texto || f.u[0].toLowerCase().includes(m.texto.trim().toLowerCase());
+  const sugerido = ()=>{ const s = lista.filter(u=> m.sel.has(u[0])).map(u=> corta(u[0])); return !s.length ? "" : s.length === 1 ? s[0] : `${s[0]} a ${s[s.length - 1]}`; };
+  const pinta = ()=>{
+    const vis = filas.filter(ve); filas.forEach(f=> f.it.style.display = ve(f) ? "flex" : "none");
+    q("#mv-tt").textContent = `Seleccionar las ${fmt(vis.length)}${m.texto ? " filtradas" : ""}`;
+    q("#mv-todas").checked = vis.length > 0 && vis.every(f=> m.sel.has(f.u[0]));
+    const s = lista.filter(u=> m.sel.has(u[0])), n = s.reduce((a, u)=> a + u[1], 0);
+    q("#mv-res").textContent = s.length ? `${fmt(s.length)} ubicación(es), ${fmt(n)} líneas. En este sector quedan ${fmt(lista.length - s.length)}.` : "Nada seleccionado";
+    q("#mv-n").style.display = m.dest ? "none" : "";
+    q("#mv-nom").placeholder = sugerido() || "Nombre";
+    q("#mv-ok").disabled = !s.length;
+  };
+  q("#mv-t").oninput = ev=>{ m.texto = ev.target.value; pinta(); };
+  q("#mv-todas").onchange = ev=>{ filas.filter(ve).forEach(f=>{ f.c.checked = ev.target.checked; ev.target.checked ? m.sel.add(f.u[0]) : m.sel.delete(f.u[0]); }); pinta(); };
+  q("#mv-d").onchange = ev=>{ m.dest = ev.target.value; pinta(); };
+  q("#mv-nom").oninput = ev=>{ m.nombre = ev.target.value; };
+  q("#mv-u").onchange = ev=>{ m.usuario = ev.target.value; };
+  q("#mv-ok").onclick = async ev=>{
+    const b = ev.target; b.disabled = true; b.textContent = "Moviendo…";
+    try{
+      const r = await rpc("app_sup_mover_ubicaciones", {..._supArgs(), p_ubicaciones: [...m.sel], p_destino: m.dest || null,
+        p_nombre: m.dest ? null : (m.nombre.trim() || sugerido()), p_usuario: m.dest ? null : m.usuario || null});
+      toast(`${fmt(r.ubicaciones)} ubicación(es) pasaron a ${noContarNombre(r.nombre)}.`, 4000);
+      S.pantalla = "asignar"; _sectores = null; render(); window.scrollTo(0, 0); cargarAsignacion();
+    }catch(e){
+      toast(/app_sup_mover_ubicaciones/.test(e.message) ? "Falta correr el paso 58 en Supabase." : "Error: " + e.message, 5000);
+      b.disabled = false; b.textContent = "Mover";
+    }
+  };
+  pinta();
+  return el;
+}
+const noContarNombre = n=> n.startsWith("NO CONTAR") ? "OUTLET y MERMA" : n;
 let _asigAbierto = null;      // sector con sus ubicaciones a la vista
 function agregarCierreSector(card, z, asignados, libres){
   card.querySelector(".sel-usuario").parentElement.remove();
@@ -3018,6 +3084,8 @@ function viewAsignacion(){
     `;
     const ver = card.querySelector("[data-ver]");
     if(ver){
+      const bm = document.createElement("button"); bm.className = "ghost"; bm.dataset.mover = "1"; bm.style.cssText = "width:100%;margin-top:8px;color:var(--accent)";
+      bm.textContent = "Mover ubicaciones a otro sector"; bm.onclick = ()=> abrirMover(z); card.appendChild(bm);
       const ubis = card.querySelector("[data-ubis]");
       ubis.innerHTML = z.prg.lista.map(u=> `<span class="pill ${u[2] >= u[1] ? "pill-ok" : "pill-c"}">${esc(u[0].replace("Stock/", ""))} · ${fmt(u[2])}/${fmt(u[1])}</span>`).join("");
       const pinta = ()=>{ const ab = _asigAbierto === z.zona_id; ubis.style.display = ab ? "flex" : "none"; ver.textContent = ab ? "Ocultar" : "Ver todas"; };
