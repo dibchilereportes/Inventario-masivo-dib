@@ -222,7 +222,7 @@ function cargarSesionLocal(){
 function cerrarSesionLocal(){
   try{ localStorage.removeItem(KEY_SESION); }catch(e){}
   S.usuario = null; S.sesion = null; S.ubicActual = S.lineaActual = S.lineasUbicacion = null;
-  _tab = _alertas = _prod = _difs = _detalle = _zonasDetalle = _ubicaciones = _recuentos = _diferidas = _sectores = _personas = _prg = _av = _sec = _comp = _lista = null; _avEdita = null;
+  _tab = _alertas = _prod = _difs = _detalle = _zonasDetalle = _ubicaciones = _recuentos = _diferidas = _sectores = _personas = _prg = _av = _sec = _comp = _lista = _res = null; _avEdita = null;
   _busquedaProd = {texto: "", resultados: []}; _nombres = {}; _sesiones = null; _filtroUbic = "";
   S.pantalla = "login";
   document.querySelectorAll("[data-capa]").forEach(c=> c.remove());
@@ -507,8 +507,7 @@ function viewMenu(){
     <button id="m-buscarprod" class="secondary" style="width:100%">Buscar por producto</button>
     <button id="m-recuentos" class="secondary" style="width:100%">Recuentos pendientes</button>
     <button id="m-diferidas" class="secondary" style="width:100%">Diferidas</button>
-    ${S.usuario.rol === "supervisor" ? `<button id="m-sup" class="secondary" style="width:100%">Tablero supervisor</button>` : ""}
-    ${S.usuario.rol === "supervisor" ? `<button id="m-avance" class="secondary" style="width:100%">Avance general y reporte</button>` : ""}
+    ${S.usuario.rol === "supervisor" ? `<button id="m-sup" class="secondary" style="width:100%">Tablero, avance y reporte</button>` : ""}
     ${S.usuario.rol === "supervisor" ? `<button id="m-asignar" class="secondary" style="width:100%">Asignar equipos</button>` : ""}
     ${S.usuario.rol === "supervisor" ? `<button id="m-programa" class="secondary" style="width:100%">Programa y rangos de sectores</button>` : ""}
     ${S.usuario.rol === "supervisor" ? `<button id="m-nombres" class="secondary" style="width:100%">Nombres de contadores</button>` : ""}
@@ -524,9 +523,7 @@ function viewMenu(){
   card.querySelector("#m-recuentos").onclick = ()=>{ S.pantalla="recuentos"; render(); cargarRecuentos(); };
   card.querySelector("#m-diferidas").onclick = ()=>{ S.pantalla="diferidas"; render(); cargarDiferidas(); };
   const sup = card.querySelector("#m-sup");
-  if(sup) sup.onclick = ()=>{ S.pantalla="supervisor"; if(_tabVista === "avance") _tabVista = "resumen"; render(); cargarSupervisor(); };
-  const avg = card.querySelector("#m-avance");
-  if(avg) avg.onclick = ()=>{ S.pantalla="supervisor"; _tabVista = "avance"; render(); cargarSupervisor(); };
+  if(sup) sup.onclick = ()=>{ S.pantalla="supervisor"; render(); cargarSupervisor(); };
   const asig = card.querySelector("#m-asignar");
   if(asig) asig.onclick = ()=>{ S.pantalla="asignar"; render(); cargarAsignacion(); };
   const prg = card.querySelector("#m-programa");
@@ -544,7 +541,7 @@ function viewMenu(){
   return el;
 }
 
-const VERSION = "62 (30-12)";      // para saber que app tiene cada celular
+const VERSION = "63 (31-12)";      // para saber que app tiene cada celular
 /* ---------------------------- UBICACIONES --------------------------------- */
 let _ubicaciones = null;
 let _zonasAbiertas = new Set();   // sectores terminados que el contador desplegó
@@ -1794,6 +1791,8 @@ async function cargarSupervisor(){
   await cargarNombres();
   if(empresasSesion().length > 1){ try{ _comp = await rpc("app_sup_compartidos", _supArgs()); }catch(e){ _comp = {error: e.message}; } }
   if(_tabVista === "avance") await cargarAvance();
+  try{ _res = await rpc("app_sup_resultado", _supArgs()); }
+  catch(e){ _res = {error: /app_sup_resultado/.test(e.message) ? "falta correr el paso 60 en Supabase" : e.message}; }
   await cargarAlertas();
   if(_tabVista === "productos") await cargarProductos(true);
   if(_tabVista === "diferencias") await cargarDiferencias(true);
@@ -1847,6 +1846,29 @@ function alertasTablero(t){
   return out;
 }
 
+// El resultado en tres miradas, de lo registrado al peor caso.
+let _res = null;
+function cardResultado(l){
+  const c = document.createElement("div"), r = _res; c.className = "card"; c.id = "card-res";
+  const col = v=> v < 0 ? "--bad" : v > 0 ? "--ok" : "--ink";
+  const fila = (t, sub, x, fuerte)=> `<div style="padding:12px 0;border-top:1px solid var(--line)">
+      <div class="row" style="align-items:flex-start;gap:10px"><div style="min-width:0"><b>${t}</b><div class="muted" style="font-size:12px">${sub}</div></div>
+        <b style="color:var(${col(x.neto)});white-space:nowrap;font-size:${fuerte ? 20 : 17}px">${fmtMoney(x.neto)}</b></div>
+      <div class="row muted" style="font-size:12px;margin-top:4px;flex-wrap:wrap;gap:2px 12px"><span>Sobran ${fmtMoney(x.sobra)}</span><span>Faltan ${fmtMoney(x.falta)}</span><span>${conSigno(x.un)} un.</span></div></div>`;
+  c.innerHTML = `<h3>Diferencias hasta ahora</h3>`;
+  if(!r) c.innerHTML += `<span class="spinner"></span>`;
+  else if(r.error) c.innerHTML += `<div style="color:var(--bad);font-size:13px">No se pudo calcular: ${esc(r.error)}</div>`;
+  else{
+    const p = r.pendiente;
+    c.innerHTML += fila("Lo contado", "En ubicaciones, sin descontar CICLICO", r.contado)
+      + fila("Después de CICLICO", "Lo contado, cruzado por producto", r.ciclico)
+      + (p.lineas ? fila("Si lo que falta contar es 0", `${fmt(p.lineas)} línea(s) sin contar, después de CICLICO. No se registra nada`, r.en_cero, true)
+          + `<div class="muted" style="font-size:12px;padding-bottom:4px">Lo sin contar vale ${fmtMoney(Math.abs(p.valor))}${p.lineas_om ? `; de eso, ${fmtMoney(Math.abs(p.valor_om))} está en OUTLET y MERMA (${fmt(p.lineas_om)} líneas)` : ""}. Lo normal es que el resultado final quede entre las dos últimas cifras.</div>`
+        : `<div class="muted" style="font-size:12px;padding-top:8px">No queda nada sin contar.</div>`);
+  }
+  c.innerHTML += `<div class="muted" style="font-size:12px;padding-top:8px;border-top:1px solid var(--line)">Exactitud: <b>${l.cerradas ? fmt(Math.round(1000 * l.exactas / l.cerradas) / 10) + "%" : "—"}</b> de las líneas cerradas no tiene diferencia.</div>`;
+  return c;
+}
 let _opAbierta = false;
 function vistaResumen(t){
   const l = t.lineas, p = t.productos, proceso = l.contadas - l.cerradas, pend = l.total - l.contadas;
@@ -1878,19 +1900,9 @@ function vistaResumen(t){
           `<div class="tile" data-av="${k}" style="cursor:pointer"><b>${fmt(p[k])}</b><span>${x}</span></div>`).join("")}
       </div>
     </div>
-    <div class="card">
-      <h3>Diferencias hasta ahora</h3>
-      <div class="tiles">
-        <div class="tile"><b>${fmtMoney(l.dif_neta)}</b><span>Neta (sobrante menos faltante)</span></div>
-        <div class="tile"><b>${l.cerradas ? fmt(Math.round(1000 * l.exactas / l.cerradas) / 10) + "%" : "—"}</b><span>Exactitud: líneas cerradas sin diferencia</span></div>
-        <div class="tile"><b>${fmtMoney(l.faltante)}</b><span>Faltante</span></div>
-        <div class="tile"><b>${fmtMoney(l.sobrante)}</b><span>Sobrante</span></div>
-      </div>
-      <div class="muted" style="font-size:12px;margin-top:8px">Solo lo ya contado, contra el teórico del momento en que se contó. No descuenta CICLICO.</div>
-    </div>
     ${al.length ? `<details class="card" id="tab-op" ${_opAbierta ? "open" : ""}><summary class="muted" style="font-size:13px;cursor:pointer">Estado de la operación (${al.length})</summary>${al.map(([, x])=>
       `<div class="muted" style="font-size:13px;padding-top:8px">${x}</div>`).join("")}</details>` : ""}`;
-  el.prepend(cardAlertas());
+  el.prepend(cardResultado(l), cardAlertas());
   const op = el.querySelector("#tab-op");
   if(op) op.ontoggle = ()=>{ _opAbierta = op.open; };
   el.querySelectorAll("[data-av]").forEach(x=> x.onclick = ()=>{
@@ -2021,7 +2033,7 @@ function viewSupervisor(){
 
   const tabs = document.createElement("div");
   tabs.className = "tabs";
-  [["avance","Avance"],["resumen","Resumen"],["diferencias","Diferencias"],["productos","Productos"],["sectores","Sectores"],["equipos","Equipos"]].forEach(([k, x])=>{
+  [["resumen","Resumen"],["avance","Avance"],["diferencias","Diferencias"],["productos","Productos"],["sectores","Sectores"],["equipos","Equipos"]].forEach(([k, x])=>{
     const b = document.createElement("div");
     b.className = "tab" + (k === _tabVista ? " active" : ""); b.textContent = x;
     b.onclick = ()=>{ _tabVista = k; if(k === "productos") cargarProductos(); else if(k === "diferencias") cargarDiferencias(); else { render(); if(k === "avance") cargarAvance().then(refrescarTablero); } };
